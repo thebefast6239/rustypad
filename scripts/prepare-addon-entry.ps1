@@ -793,31 +793,53 @@ try {
     }
 
     # Verify the patch applies cleanly to the upstream bytes and reproduces
-    # addons.json.new exactly.
+    # addons.json.new exactly. Initialize a throwaway Git repository inside
+    # $verifyDir, which lives under the project tree: otherwise git apply
+    # discovers the enclosing project repository, resolves the patch paths
+    # against that repository's root and silently skips the patch.
     $verifyDir = Join-Path $tmp 'verify'
     New-Item -ItemType Directory -Path $verifyDir -Force | Out-Null
     [System.IO.File]::WriteAllBytes((Join-Path $verifyDir 'addons.json'), $rawBytes)
+    $gitInitExit = -1
+    $gitInitMessages = @()
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $gitInitMessages = @(& git -C $verifyDir init --quiet 2>&1 | ForEach-Object { "$_" })
+        $gitInitExit = $LASTEXITCODE
+    } catch {
+        $gitInitMessages += $_.Exception.Message
+    } finally {
+        $ErrorActionPreference = $previousEap
+    }
+    if ($gitInitExit -ne 0) {
+        Fail ('Не удалось создать временный Git-репозиторий для проверки патча: ' + ($gitInitMessages -join ' '))
+    }
     $tmpPatch = Join-Path $tmp 'addons.patch'
     [System.IO.File]::WriteAllText($tmpPatch, $patchText + "`n", $utf8NoBom)
     $applyCheckExit = -1
     $applyExit = -1
+    $applyCheckMessages = @()
     $applyMessages = @()
     $previousEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $applyMessages = @(& git -C $verifyDir -c core.autocrlf=false apply --check $tmpPatch 2>&1 | ForEach-Object { "$_" })
+        $applyCheckMessages = @(& git -C $verifyDir -c core.autocrlf=false apply --check $tmpPatch 2>&1 | ForEach-Object { "$_" })
         $applyCheckExit = $LASTEXITCODE
         if ($applyCheckExit -eq 0) {
             $applyMessages = @(& git -C $verifyDir -c core.autocrlf=false apply $tmpPatch 2>&1 | ForEach-Object { "$_" })
             $applyExit = $LASTEXITCODE
         }
     } catch {
-        $applyMessages += $_.Exception.Message
+        $applyCheckMessages += $_.Exception.Message
     } finally {
         $ErrorActionPreference = $previousEap
     }
     if ($applyCheckExit -ne 0) {
-        Fail ('Патч не проходит проверку git apply --check: ' + ($applyMessages -join ' '))
+        Fail ('Патч не проходит проверку git apply --check: ' + (($applyCheckMessages + $applyMessages) -join ' '))
+    }
+    if ((($applyCheckMessages + $applyMessages) -join "`n") -match 'Skipped patch') {
+        Fail 'Патч пропущен git apply (Skipped patch) вместо применения.'
     }
     if ($applyExit -ne 0) {
         Fail ('Патч не применяется через git apply: ' + ($applyMessages -join ' '))
