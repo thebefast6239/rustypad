@@ -192,11 +192,13 @@ platform questions. Target: Windows 11 x64; non-UI logic kept portable.
   11 symlink bodies were not executed locally. A local symlink-capable
   (Developer Mode/elevated) run remains optional. 0.1.1 is released (tag
   `v0.1.1` = `2f5f727`; release id `500278352`, ZIP 6,575,782 bytes, SHA-256
-  `dafd1863...0a1c6e`); catalog still lists 0.1.0 until the 0.1.1 catalog PR
-  merges (entry/patch and upstream catalog tests done; catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
-  merged — overall CI red only from the pre-existing upstream `deny` job, the
-  build/test jobs passed; no PR change needed).
+  `dafd1863...0a1c6e`); catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was merged by
+  maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
+  `9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9;
+  maintainer comment 2026-12-28T15:09:04Z), so the catalog now lists 0.1.1
+  (experimental); the pre-merge PR CI run `52219521222` was red only from the
+  pre-existing upstream `deny` job (build/test jobs passed).
   The 0.1.0 release itself still used rename (replaced links, lost the
   attributes).
 - No single-instance lock; multiple rustypad processes are allowed. Recovery

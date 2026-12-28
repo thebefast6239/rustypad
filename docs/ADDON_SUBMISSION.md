@@ -11,8 +11,8 @@
 > whitespace (6→2 spaces) and wrote `'` instead of `\u0027`; parsed JSON of the
 > entry equals the generated entry. The material from "PR title (historical)"
 > onward is the historical 0.1.0 record, not a pending submission. For the
-> **0.1.1 — Fixes and integration** update see "0.1.1 catalog update (prepared
-> from the public v0.1.1 release; PR #7111 open)" above the historical PR body.
+> **0.1.1 — Fixes and integration** update see "0.1.1 catalog update (merged as
+> PR #7111; catalog now lists 0.1.1)" above the historical PR body.
 
 This page contains the historical **0.1.0** submission material for a pull
 request to [`gelenmedya/rustyfiles`](https://github.com/gelenmedya/rustyfiles)
@@ -21,12 +21,17 @@ against the public release and upstream `main`: fresh upstream audit at
 `fc08c41` (2026-12-27), catalog patch/tests at `f93bce69` and `c34d2e7c`, PR
 merged 2026-12-27T21:05:44Z, post-merge check at `b7be8850`.
 
-## 0.1.1 catalog update (prepared from the public v0.1.1 release; PR #7111 open, not merged)
+## 0.1.1 catalog update (merged as PR #7111 on 2026-12-28; catalog lists 0.1.1)
 
-Status 2026-12-28: **0.1.1 — Fixes and integration** was publicly released:
-tag `v0.1.1` = commit
-`2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main` =
-`origin/main` = tag). GitHub Release
+Status: **0.1.1 — Fixes and integration** was publicly released 2026-12-28, and
+catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was
+**merged** by maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
+`9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9); the
+RustyFiles catalog now lists rustypad **0.1.1** (experimental) in Settings →
+Add-ons. Tag `v0.1.1` = commit
+`2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main` is 3 docs
+commits ahead of `origin/main`: `0168aa1`, `be6283e`, `b679e91`, not pushed).
+GitHub Release
 <https://github.com/thebefast6239/rustypad/releases/tag/v0.1.1> (id
 `500278352`, name "rustypad 0.1.1", published 2026-12-28T02:55:24Z, draft
 false, prerelease false, author `github-actions[bot]`) has exactly 4 assets,
@@ -53,29 +58,47 @@ that pinned `actions/checkout` and `actions/cache` run on Node.js 20 (forced
 to Node 24; they still succeeded; do not re-pin). `Cargo.lock` diff from
 `v0.1.0` to `v0.1.1` is only the root `rustypad` version line; third-party pins
 are unchanged; workflows are unchanged; only the four vetted pinned actions
-are used. The RustyFiles catalog still lists **0.1.0** until the 0.1.1 catalog
-update PR is merged.
+are used. The RustyFiles catalog now lists **0.1.1** (experimental).
 
-**Catalog PR #7111 (opened by the owner 2026-12-28):**
+**Catalog PR #7111 (opened 2026-12-28, MERGED 2026-12-28T15:08:44Z):**
 <https://github.com/gelenmedya/rustyfiles/pull/7111> — title `rustypad in the
-add-on list is 0.1.1`, state open, created 2026-12-28T03:48:11Z, head branch
+add-on list is 0.1.1`; state closed, merged true, merged by maintainer
+`gelenmedya` at 2026-12-28T15:08:44Z; created 2026-12-28T03:48:11Z; head branch
 `thebefast6239:update-rustypad-0.1.1`, head commit
-`5627d0a4081a8ceda9063e9bba89e826ce5f38a3` ("Add files via upload"), base
+`5627d0a4081a8ceda9063e9bba89e826ce5f38a3` ("Add files via upload"); base
 `main` `fc23e843`; changed files: only `addons.json`, additions 9, deletions
-9; mergeable true, mergeable_state `unstable`; comments/reviews 0; not merged.
-Upstream PR CI run `52219521222` (event `pull_request`, head `5627d0a`):
-conclusion `failure`, 6 jobs — `check-linux` success, `build-arm64` success,
-`check-linux-app` success, `test` success (Windows workspace tests passed),
-`build` success, `deny` FAILURE (`EmbarkStudios/cargo-deny-action@v2`, check
-advisories/licenses/sources/bans; failed after ~28s; the only check-run
-annotation visible without login is the Node.js 20 deprecation warning, the
-actual log requires GitHub sign-in). The `deny` failure is a **pre-existing
-upstream issue unrelated to rustypad**: PR #7111 changes only `addons.json`
-(Cargo.lock/dependencies/workflows untouched), unrelated PR #7112 (Linux audio,
-6 files, run `52220646105`) has the exact same pattern (all 5 other jobs
-success, only `deny` fails), and PR #7090's description states "`deny` fails
-there, as it does on other pull requests now." No change to the rustypad PR is
-needed; the owner should not modify the PR; the maintainer decides/merges.
+9. Merge commit `9af801044d017ae152193ebc77310580fc39a352` (base parent
+`713e7158` + head `5627d0a`) changed only `addons.json`, +9/-9; 0 review
+comments, 0 review submissions, 1 issue comment. Maintainer comment
+2026-12-28T15:09:04Z: "Merged, thank you. I read the changes since 0.1.0 and
+the zip matches the hash. It's in Settings > Add-ons now." The catalog entry
+is now exactly `dist/addons-entry.json` (version 0.1.1, experimental true, by
+community, author thebefast6239, x64 URL/SHA-256 `dafd1863...0a1c6e`/size
+6575782, icon and 4 screenshots `v0.1.1`).
+
+Pre-merge PR history (2026-12-28): during review the PR showed mergeable true,
+mergeable_state `unstable`, 0 comments/reviews, and its upstream PR CI run
+`52219521222` (event `pull_request`, head `5627d0a`) had overall `failure`
+only because of the pre-existing upstream `deny` job — `check-linux`,
+`build-arm64`, `check-linux-app`, `test` (Windows workspace tests) and `build`
+succeeded; `deny` (`EmbarkStudios/cargo-deny-action@v2`, check
+advisories/licenses/sources/bans) failed, unrelated to rustypad (only
+`addons.json` changed; unrelated PR #7112 showed the same pattern; PR #7090's
+description noted it; exact cargo-deny log requires GitHub sign-in).
+
+Fresh upstream check 2026-12-29: `main` =
+`fecd741a94603deda796feb9a04ae74f13cfcd16` (2026-12-29T01:14:20+03:00, "Merge
+pull request #7237 from gad-ass: RustyTree joins the add-on list");
+`addons.json` 107,547 bytes, SHA-256
+`F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+entries, `rustypad` still index 23 (last `rustytree`), entry equal to
+`dist/addons-entry.json`; `docs/addons.md` changed (171 lines, 10,612 bytes,
+SHA-256 `BBEF445422AF1A2F06B12E8A0E121684603219CB7B48BF2C1C7D9DFA47C9CB02`):
+added rule that RustyFiles puts a Start-menu shortcut named after the entry's
+`name` (user can turn it off), so `name` must be a valid file name and add-ons
+must not create their own Start/HyperSearch shortcut — no impact on rustypad
+(`name` `rustypad`; no shortcut). Releases API was rate-limited (403) on this
+quick check; latest stable/prerelease were not re-queried on 2026-12-29.
 Public HTTPS 0.1.1 install/Open/live look/Remove and a real public 0.1.0 →
 0.1.1 update remain unverified.
 
@@ -227,7 +250,7 @@ earlier 13/13 `addons_page` and 1/1 `who_made_an_addon` results were for the
 goes into the catalog; the earlier local candidate build 6,579,007 bytes
 (`07595d81...f7f9967`) is historical.
 
-**PR description values (English; the open PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) uses these values from the public v0.1.1 release; final body in `dist\PR_BODY.md`):**
+**PR description values (English; merged PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) used these values from the public v0.1.1 release; final body in `dist\PR_BODY.md`):**
 
 ```markdown
 ## rustypad 0.1.1 — Fixes and integration
@@ -338,17 +361,19 @@ Updates the existing `rustypad` entry in the add-on list from 0.1.0 to 0.1.1
 - Binaries are not code-signed.
 ```
 
-**Checklist for the 0.1.1 catalog update (PR #7111 open, not merged):**
+**Checklist for the 0.1.1 catalog update (PR #7111 merged 2026-12-28T15:08:44Z; catalog lists 0.1.1):**
 - [x] Version 0.1.1 in `Cargo.toml`, `Cargo.lock` root and `assets/windows/rustypad.rc`; COM dialogs/picker, save safety and review fixes in `main`; tests updated (`cargo test --locked` reports 138 passed = 81 unit + 35 `file_io` + 16 `recovery` + 6 `startup`; 127 tests actually executed locally; 11 symlink bodies skip locally and ran in CI per the fail-closed helper); independent review round 1 and round 2 **APPROVE WITH FIXES** (no BLOCKER/HIGH), findings addressed, final delta re-review confirmed.
-- [x] Public `main` pushed (local `main` = `origin/main` = tag `v0.1.1` = `2f5f727`); public CI run `52206337057` success (symlink tests ran per the fail-closed helper; raw CI logs require sign-in).
+- [x] Public `main` pushed (`origin/main` = tag `v0.1.1` = `2f5f727`; local `main` is now 3 docs commits ahead: `0168aa1`, `be6283e`, `b679e91`, not pushed); public CI run `52206337057` success (symlink tests ran per the fail-closed helper; raw CI logs require sign-in).
 - [x] Tag `v0.1.1` pushed; release workflow run `52209788540` both jobs success; release `v0.1.1` (id `500278352`, title "rustypad 0.1.1", published 2026-12-28T02:55:24Z) with 4 assets uploaded by `github-actions[bot]`; ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`; `release-metadata.json` `origin: github-actions`; workflow was not full-rerun after publishing.
 - [x] Owner uploaded the published ZIP to VirusTotal and supplied the link (hash path matches the published ZIP SHA-256; agents cannot inspect the JS results page).
 - [x] `scripts/prepare-addon-entry.ps1` fixed during the real run (`git init` verify dir, rejects `Skipped patch`) and live run exit 0 against the public `v0.1.1` release; `dist\addons-entry.json`, `dist\addons.json.new` (identical to `dist\addons.json`), `dist\addons.patch`, `dist\PR_TITLE.txt` generated; patch verified with `-c core.autocrlf=false`; replaced entry inspected (25 entries, `rustypad` index 23, only that entry differs, other fields preserved).
 - [x] `docs/ADDON_SUBMISSION.md` 0.1.1 section updated with real release values and VirusTotal link; `dist\PR_BODY.md` prepared by the orchestrator.
 - [x] Upstream catalog tests with the updated entry passed (2026-12-28): separate clone `.agent/upstream-rustyfiles` at `fc23e843` with `dist/addons.patch` applied via `git -c core.autocrlf=false apply` (working tree only `M addons.json`, 91,383 bytes, SHA-256 `A8D7EE08...3A054`, byte-identical to `dist/addons.json.new`); `cargo test -p rf-app --lib addons_page --locked` 13 passed, 0 failed, 0 ignored (2907 filtered out); `cargo test -p rf-app --lib who_made_an_addon --locked` 1 passed, 0 failed, 0 ignored (2919 filtered out); warnings pre-existing upstream only; evidence `.agent/reports/upstream-catalog-tests-0.1.1.md`, logs `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`; these are generic catalog checks, not rustypad-specific URL/SHA assertions. Deliverables in gitignored `dist\`: `addons.json` (updated full catalog, identical to `addons.json.new`, SHA-256 `A8D7EE08...`), `addons.patch` (3,457 B, 42 lines, SHA-256 `6EDC110D...`), `PR_TITLE.txt`, `PR_BODY.md` (written with actual VirusTotal link, CI run `52206337057`, release run `52209788540`, ZIP SHA-256/size and these test results), plus `addons-entry.json` (2,498 B) and `addons.json.new`.
-- [x] Owner opened catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (`rustypad in the add-on list is 0.1.1`; head `thebefast6239:update-rustypad-0.1.1` at `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`; base `main` `fc23e843`; only `addons.json`, +9/-9; open, mergeable true, mergeable_state `unstable`; not merged; 0 comments/reviews; new VirusTotal link included).
-- [x] Upstream PR CI run `52219521222` checked: `check-linux`, `build-arm64`, `check-linux-app`, `test` (Windows workspace tests) and `build` succeeded; only the `deny` job failed — pre-existing upstream issue on other PRs too (e.g. unrelated PR #7112, same pattern; PR #7090 description notes it), unrelated to rustypad (`addons.json` only; exact cargo-deny log requires GitHub sign-in). No PR change needed; **do not modify the PR; wait for the maintainer**.
-- [ ] After the PR is merged, verify a real public 0.1.0 → 0.1.1 update and public HTTPS install/Open/live look/Remove with the published 0.1.1 package in an isolated stand.
+- [x] Owner opened catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (`rustypad in the add-on list is 0.1.1`; head `thebefast6239:update-rustypad-0.1.1` at `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`; base `main` `fc23e843`; only `addons.json`, +9/-9; new VirusTotal link included).
+- [x] PR #7111 **merged** by maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit `9af801044d017ae152193ebc77310580fc39a352` = base `713e7158` + head `5627d0a`; merge changed only `addons.json`, +9/-9; 0 review comments, 0 review submissions, 1 issue comment). Maintainer comment 2026-12-28T15:09:04Z: "Merged, thank you. I read the changes since 0.1.0 and the zip matches the hash. It's in Settings > Add-ons now." The catalog now lists rustypad 0.1.1 (experimental).
+- [x] Pre-merge PR CI run `52219521222` had failed overall only from the pre-existing upstream `deny` job (`check-linux`, `build-arm64`, `check-linux-app`, `test` and `build` succeeded; unrelated PR #7112 same pattern; PR #7090 description notes it; exact cargo-deny log requires GitHub sign-in); no PR change was needed.
+- [x] Fresh upstream check 2026-12-29: `main` = `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237 "RustyTree joins the add-on list"); `addons.json` 107,547 bytes, SHA-256 `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29 entries, `rustypad` still index 23, last `rustytree`, entry equal to `dist/addons-entry.json`; `docs/addons.md` gained the Start-menu shortcut rule (171 lines, 10,612 bytes, SHA-256 `BBEF445422AF1A2F06B12E8A0E121684603219CB7B48BF2C1C7D9DFA47C9CB02`; no impact on rustypad).
+- [ ] Post-merge (catalog lists 0.1.1): verify a real public 0.1.0 → 0.1.1 update and public HTTPS install/Open/live look/Remove with the published 0.1.1 package in an isolated stand.
 - [ ] Owner manual checks in `docs/MANUAL_TESTING.md`.
 
 ## PR title (historical 0.1.0, merged as PR #7018)
@@ -664,8 +689,8 @@ following records the historical 0.1.0 generation:
 
 ## Checklist for the 0.1.1 catalog update
 
-The actionable 0.1.1 checklist is in "0.1.1 catalog update (prepared from the
-public v0.1.1 release; PR #7111 open, not merged)" above. The formerly planned 0.2.0
+The actionable 0.1.1 checklist is in "0.1.1 catalog update (merged as PR #7111
+on 2026-12-28; catalog lists 0.1.1)" above. The formerly planned 0.2.0
 dialog/save-safety work was moved into the 0.1.1 release (not 0.2.0); 0.2.0
 "Everyday comfort" features remain planned only.
 

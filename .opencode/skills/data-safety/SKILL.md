@@ -260,10 +260,10 @@ the 0.1.0 release used temp+rename only):
   2026-12-28: 6,579,126 bytes, SHA-256
   `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,
   `origin: local-build`) is local-only, never catalog values; the earlier
-  6,579,007-byte `07595d81...f7f9967` local build is historical. Catalog still
-  lists 0.1.0 until the 0.1.1 catalog PR merges (catalog PR #7111 is open, not
-  merged; overall CI red only from the pre-existing upstream `deny` job; the
-  build/test jobs passed).
+  6,579,007-byte `07595d81...f7f9967` local build is historical. Catalog PR
+  #7111 was merged 2026-12-28T15:08:44Z (merge commit `9af80104`) and the
+  catalog now lists 0.1.1 (experimental; 29 entries at 2026-12-29 `main`
+  `fecd741a`, `rustypad` index 23, last `rustytree`).
 - `test-recovery-e2e.bat` (`scripts/test-recovery-e2e.ps1`) is the automated
   real-process check (Win32 window messages, isolated temp config,
   `E2E_RECOVERY_OK`) — requires an interactive desktop, not in `check.bat`/CI,

@@ -158,12 +158,12 @@ claim partnership with or endorsement by the RustyFiles author.
   --lang <code>` and sets `RUSTYFILES_LOOK` to the full path of
   `<add-ons folder>\look.json`. Unknown extra arguments must be accepted
   quietly. Open passes no file path.
-- **Listing and next updates:** rustypad 0.1.0 is listed in upstream
+- **Listing and next updates:** rustypad 0.1.0 was listed in upstream
   `addons.json` as a community add-on marked `experimental` (like every new
   community add-on; PR #7018 merged 2026-12-27T21:05:44Z). For 0.1.1 the
-  existing `rustypad` entry must be updated in place (new `version`, release
-  URL, SHA-256 and size — never append a duplicate), and the PR must include a
-  new VirusTotal scan link for the new ZIP, with PR title
+  existing `rustypad` entry was updated in place (new `version`, release URL,
+  SHA-256 and size — never append a duplicate), and the PR included a new
+  VirusTotal scan link for the new ZIP, with PR title
   `rustypad in the add-on list is 0.1.1` (style per `docs/addons.md`).
   `scripts/prepare-addon-entry.ps1` was rewritten to replace the single
   existing entry in place (preserving unrelated entries/fields/formatting,
@@ -184,14 +184,25 @@ claim partnership with or endorsement by the RustyFiles author.
   `addons_page`, 1/1 `who_made_an_addon` at `fc23e843`); the owner-supplied
   VirusTotal link matches the published ZIP
   <https://www.virustotal.com/gui/file/dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e>.
-  The catalog still lists 0.1.0; catalog PR
+  The catalog now lists **0.1.1** (experimental): catalog PR
   [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (title
   `rustypad in the add-on list is 0.1.1`, head `5627d0a`, base `fc23e843`, only
-  `addons.json` +9/-9) is open, not merged. Its upstream PR CI run
-  `52219521222` overall failed only because the pre-existing upstream `deny`
-  job fails on other upstream PRs too (`check-linux`, `build-arm64`,
-  `check-linux-app`, `test` and `build` passed; exact cargo-deny log requires
-  GitHub sign-in). No PR change needed; wait for the maintainer.
+  `addons.json` +9/-9) was **merged** by maintainer `gelenmedya` on
+  2026-12-28T15:08:44Z (merge commit
+  `9af801044d017ae152193ebc77310580fc39a352`; 0 review comments, 0 review
+  submissions, 1 issue comment; maintainer comment 2026-12-28T15:09:04Z
+  confirmed reading the changes since 0.1.0 and that the ZIP matches its hash).
+  Its pre-merge PR CI run `52219521222` overall failure was only the
+  pre-existing upstream `deny` job (build/test jobs passed; unrelated PR #7112
+  same pattern; exact cargo-deny log requires GitHub sign-in). Fresh upstream
+  check 2026-12-29: `main` =
+  `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237 "RustyTree joins the
+  add-on list"); `addons.json` 107,547 bytes, SHA-256
+  `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+  entries, `rustypad` still index 23, last `rustytree`, entry equal to
+  `dist/addons-entry.json`; `docs/addons.md` gained the Start-menu shortcut rule
+  (no impact on rustypad); releases API rate-limited (403), latest stable/
+  prerelease not re-queried on 2026-12-29.
 
 ## 3. Launch and file-open paths
 
@@ -599,8 +610,11 @@ Settings menu after a local override. rustypad never writes `look.json`.
   `v0.1.1` id `500278352` published 2026-12-28T02:55:24Z with 4 assets by
   `github-actions[bot]` (ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`);
   upstream catalog tests with the updated entry passed (13/13 `addons_page`,
-  1/1 `who_made_an_addon`); catalog still lists 0.1.0 and the catalog PR is not
-  submitted.
+  1/1 `who_made_an_addon`); catalog PR #7111 merged 2026-12-28T15:08:44Z
+  (merge commit `9af80104`; maintainer comment 2026-12-28T15:09:04Z) and the
+  catalog now lists 0.1.1 (experimental). Post-merge public HTTPS 0.1.1
+  install/live look/Remove and a real public 0.1.0 → 0.1.1 update remain
+  unverified.
   Independent review history: round 1 on base `50229b4` **APPROVE WITH FIXES**
   (no BLOCKER/HIGH; MEDIUM retarget-to-missing-target bug, MEDIUM stale
   0.1.0/0.2.0 version/docs, LOW/NIT items); round 2 on the full v0.1.1
@@ -693,10 +707,12 @@ Settings menu after a local override. rustypad never writes `look.json`.
   SHA-256 `dafd1863...0a1c6e`, size `6575782`, icon
   `.../download/v0.1.1/rustypad-256.png`, 4 raw `v0.1.1` screenshots,
   other fields preserved. Catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
-  merged; only `addons.json`, +9/-9; overall CI red only from the pre-existing
-  upstream `deny` job; build/test jobs passed; no PR change needed). Historical
-  0.1.0 run:
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was merged
+  2026-12-28T15:08:44Z by `gelenmedya` (merge commit
+  `9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9) and
+  the catalog now lists 0.1.1 (experimental; fresh 2026-12-29 `main` `fecd741`
+  has 29 entries, `rustypad` index 23, last `rustytree`, entry equal to
+  `dist/addons-entry.json`). Historical 0.1.0 run:
   plain invocation exit 0 against `v0.1.0`, producing
   `dist\addons-entry.json`
   2,699 B (SHA-256
@@ -735,9 +751,20 @@ Settings menu after a local override. rustypad never writes `look.json`.
   who_made_an_addon --locked` exit 0 — **1 passed, 0 failed, 0 ignored** (2919
   filtered out); warnings pre-existing upstream only; evidence
   `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
-  `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`. Catalog
-  still lists 0.1.0. `docs/ADDON_SUBMISSION.md` is kept as the historical
-  0.1.0 PR record plus the prepared 0.1.1 catalog update section.
+  `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`. PR
+  #7111 was merged 2026-12-28T15:08:44Z and the catalog now lists 0.1.1
+  (experimental). Fresh upstream check 2026-12-29: `main` =
+  `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237); `addons.json` 107,547
+  bytes, SHA-256
+  `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+  entries, `rustypad` index 23, last `rustytree`, entry equal to
+  `dist/addons-entry.json`; `docs/addons.md` (171 lines, 10,612 bytes, SHA-256
+  `BBEF445422AF1A2F06B12E8A0E121684603219CB7B48BF2C1C7D9DFA47C9CB02`) added
+  the Start-menu shortcut rule (`name` must be a valid file name; no own
+  Start/HyperSearch shortcut) — no impact on rustypad; releases API rate-limited
+  (403), latest stable/prerelease not re-queried on 2026-12-29.
+  `docs/ADDON_SUBMISSION.md` is kept as the historical 0.1.0 PR record plus the
+  merged 0.1.1 catalog update section.
 
 ## 8. Isolated local integration test
 

@@ -8,14 +8,19 @@ as tag `v0.1.1` = `2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (public
 CI run `52206337057` success; release workflow run `52209788540` both jobs
 success; release id `500278352`, 4 assets by `github-actions[bot]`, ZIP
 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`): it fixes the maintainer's
-save-safety request and the dialog gap. The RustyFiles catalog still lists
-0.1.0 until the 0.1.1 catalog update PR is merged (entry/patch generated from
-the real release, upstream catalog tests passed; catalog PR
-[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
-merged — overall CI red only from the pre-existing upstream `deny` job, the
-build/test jobs passed; no PR change needed). The
-planned 0.2.0 "Everyday comfort" feature work is still future and not
-implemented.
+save-safety request and the dialog gap. Catalog PR
+[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was **merged** by
+maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
+`9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9), so the
+RustyFiles catalog now lists **0.1.1** (experimental); the pre-merge PR CI run
+`52219521222` was red only from the pre-existing upstream `deny` job on other
+PRs (build/test jobs passed). Fresh upstream check 2026-12-29: `main` =
+`fecd741a94603deda796feb9a04ae74f13cfcd16`, `addons.json` 107,547 bytes, 29
+entries, `rustypad` index 23 (last `rustytree`), entry equal to
+`dist/addons-entry.json`; `docs/addons.md` gained a Start-menu shortcut rule
+(no impact on rustypad); releases API rate-limited (403), stable/prerelease not
+re-queried. The planned 0.2.0 "Everyday comfort" feature work is still future
+and not implemented.
 
 ## 0.1.0 — Foundation + Add-on Ready (released; listed as experimental)
 
@@ -113,7 +118,7 @@ Add-on Ready (this stage):
   documentation/wording findings plus optional LOW fingerprint hardening); all
   findings addressed and final delta re-review confirmed before the local
   commit.
-- **Catalog update tooling — real run done; catalog PR #7111 open, not merged.**
+- **Catalog update — real run done; PR #7111 merged 2026-12-28T15:08:44Z; catalog lists 0.1.1.**
   `scripts/prepare-addon-entry.ps1` was rewritten to replace the single
   existing `rustypad` entry in `addons.json` in place (version, URL, SHA-256,
   size; preserve everything else) and produce the minimal patch; offline mock
@@ -129,15 +134,28 @@ Add-on Ready (this stage):
   VirusTotal link (hash matches the published ZIP), and upstream catalog tests
   with the updated entry passed (13/13 `addons_page`, 1/1 `who_made_an_addon`
   at `fc23e843`, 2907/2919 filtered out). Catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (opened
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (opened
   2026-12-28T03:48:11Z; title `rustypad in the add-on list is 0.1.1`; head
-  `5627d0a`; base `main` `fc23e843`; only `addons.json` +9/-9; mergeable true,
-  `mergeable_state: unstable`; 0 comments/reviews; not merged). Its upstream PR
-  CI run `52219521222` overall failed only from the pre-existing upstream `deny`
-  job on other PRs too (`check-linux`, `build-arm64`, `check-linux-app`, `test`
-  and `build` passed; exact cargo-deny log requires GitHub sign-in); no PR
-  change needed — wait for the maintainer. Remaining: verify public HTTPS 0.1.1
-  install/live look/Remove and a real public 0.1.0 → 0.1.1 update.
+  `5627d0a`; base `main` `fc23e843`; only `addons.json` +9/-9) was **merged**
+  by maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
+  `9af801044d017ae152193ebc77310580fc39a352`; base parent `713e7158` + head
+  `5627d0a`; 0 review comments, 0 review submissions, 1 issue comment);
+  maintainer comment 2026-12-28T15:09:04Z confirmed the changes since 0.1.0 and
+  that the ZIP matches its hash. The catalog now lists 0.1.1 (experimental).
+  The earlier PR CI run `52219521222` had failed overall only from the
+  pre-existing upstream `deny` job (build/test jobs passed; unrelated PR #7112
+  same pattern; exact cargo-deny log requires GitHub sign-in). Fresh upstream
+  check 2026-12-29: `main` =
+  `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237 "RustyTree joins the
+  add-on list"); `addons.json` 107,547 bytes, SHA-256
+  `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+  entries, `rustypad` still index 23, last `rustytree`, entry equal to
+  `dist/addons-entry.json`; `docs/addons.md` (171 lines, 10,612 bytes, SHA-256
+  `BBEF445422AF1A2F06B12E8A0E121684603219CB7B48BF2C1C7D9DFA47C9CB02`) gained
+  the Start-menu shortcut rule (no impact on rustypad); releases API
+  rate-limited (403), latest stable/prerelease not re-queried on 2026-12-29.
+  Remaining: verify public HTTPS 0.1.1 install/live look/Remove and a real
+  public 0.1.0 → 0.1.1 update.
 - **Not implemented — RustyFiles default-editor integration.** The catalog
   contract has no generic add-on settings page or editor registration
   (`has_settings("rustypad")` is false); the existing
@@ -153,10 +171,13 @@ Add-on Ready (this stage):
   0.1.1", 2026-12-28) with 4 assets by `github-actions[bot]` (ZIP 6,575,782
   bytes, SHA-256 `dafd1863...0a1c6e`); fixed catalog script live run exit 0;
   upstream catalog tests passed; owner-supplied VirusTotal link (hash matches).
-- **Pending for 0.1.1:** catalog PR #7111 is open, not merged (wait for
-  maintainer; do not modify the PR — the catalog still lists 0.1.0); public
-  HTTPS 0.1.1 install/live look/Remove; real public
-  0.1.0 → 0.1.1 update verification; owner manual checks. The local package
+- **Pending for 0.1.1:** catalog PR #7111 merged 2026-12-28T15:08:44Z and the
+  catalog now lists 0.1.1 (experimental); local `main` is 3 docs commits ahead
+  of `origin/main` (`0168aa1`, `be6283e`, `b679e91`, not pushed); public HTTPS
+  0.1.1 install/live look/Remove; real public 0.1.0 → 0.1.1 update
+  verification; owner manual checks (full interactive `test-addon-lifecycle.bat`,
+  DPI 125/150%, physical Cyrillic/IME, forced GPU/old-Windows fallback, owner
+  visual review, ARM64). The local package
   `dist\rustypad-0.1.1-x64.zip` (6,579,126 bytes, SHA-256
   `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,
   `origin: local-build`) is a local build, not catalog provenance; the earlier

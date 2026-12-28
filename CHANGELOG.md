@@ -8,8 +8,9 @@ and this project follows [Semantic Versioning](https://semver.org/).
 ## [0.1.1] — Fixes and integration (released 2026-12-28)
 
 Released as tag `v0.1.1` at commit
-`2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main` =
-`origin/main` = tag) and published by GitHub Actions on 2026-12-28:
+`2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main` is 3 docs
+commits ahead of `origin/main`: `0168aa1`, `be6283e`, `b679e91`, not pushed) and
+published by GitHub Actions on 2026-12-28:
 <https://github.com/thebefast6239/rustypad/releases/tag/v0.1.1> (release id
 `500278352`, name "rustypad 0.1.1", published 2026-12-28T02:55:24Z, author
 `github-actions[bot]`, 4 assets all uploaded by `github-actions[bot]`):
@@ -22,11 +23,18 @@ run `52206337057` (push `main`, `2f5f727`) succeeded; release workflow run
 jobs). `Cargo.toml` = `Cargo.lock` root = Windows `VERSIONINFO` = **0.1.1**
 (`0,1,1,0`); the `Cargo.lock` diff from `v0.1.0` is only the root `rustypad`
 version line and third-party pins are unchanged; workflows are unchanged since
-`v0.1.0`. The RustyFiles add-on catalog still lists 0.1.0 until the 0.1.1
-catalog update PR is merged (the updated entry/patch and a new VirusTotal link
-are prepared; upstream catalog tests with the updated entry passed: 13/13
-`addons_page`, 1/1 `who_made_an_addon` in a separate `fc23e843` clone with
-`dist/addons.patch` applied).
+`v0.1.0`. Catalog PR
+[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) ("rustypad in the
+add-on list is 0.1.1") was merged by maintainer `gelenmedya` on
+2026-12-28T15:08:44Z (merge commit
+`9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9), so the
+RustyFiles add-on catalog now lists **0.1.1** as experimental (entry equal to
+`dist\addons-entry.json`; maintainer comment 2026-12-28T15:09:04Z confirmed
+reading the changes since 0.1.0 and that the ZIP matches its hash). Upstream
+catalog tests with the updated entry passed earlier: 13/13 `addons_page`, 1/1
+`who_made_an_addon` in a separate `fc23e843` clone with `dist/addons.patch`
+applied. Public HTTPS install/Open/live look/Remove with the published 0.1.1
+package and a real public 0.1.0 → 0.1.1 update remain unverified.
 
 The changes below were developed on a local candidate based on commit
 `50229b4` ("feat: use COM file dialogs and preserve file metadata on save") on
@@ -337,14 +345,35 @@ claimed.
   `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`. Generic
   catalog checks, not rustypad-specific URL/SHA assertions; the earlier 13/13
   and 1/1 results were for the 0.1.0 entry. Catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
-  merged; changes only `addons.json`); its upstream PR CI run `52219521222` is
-  red only because the pre-existing `deny` job fails on other upstream PRs too
-  (the build/test jobs passed).
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was **merged**
+  2026-12-28T15:08:44Z by maintainer `gelenmedya` (merge commit
+  `9af801044d017ae152193ebc77310580fc39a352`; base parent `713e7158` + head
+  `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`; merge changed only `addons.json`,
+  +9/-9; 0 review comments, 0 review submissions, 1 issue comment). Its upstream
+  PR CI run `52219521222` had failed overall only because the pre-existing
+  `deny` job fails on other upstream PRs too (build/test jobs passed). The
+  catalog now lists rustypad 0.1.1 (experimental).
 - Fresh upstream audit 2026-12-28T03:09:52Z: upstream `main` unchanged at
   `fc23e84318373ce685a0fcde589f24454ef63ece` (0 commits since the earlier
   audit), `docs/addons.md`/`addons.json` unchanged (25 entries, rustypad 24th at
-  index 23, `addons.json` still lists 0.1.0), no mandatory adaptation.
+  index 23, `addons.json` then still listed 0.1.0), no mandatory adaptation.
+- Fresh upstream check 2026-12-29: `main` =
+  `fecd741a94603deda796feb9a04ae74f13cfcd16` (2026-12-29T01:14:20+03:00, "Merge
+  pull request #7237 from gad-ass: RustyTree joins the add-on list");
+  `addons.json` 107,547 bytes, SHA-256
+  `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+  entries, `rustypad` still index 23, last `rustytree`; the rustypad entry is
+  exactly equal to `dist/addons-entry.json` (0.1.1, experimental true, by
+  community, author thebefast6239, x64 URL/SHA-256 `dafd1863...0a1c6e`/size
+  6575782, icon and 4 screenshots `v0.1.1`). `docs/addons.md` changed: now 171
+  lines, 10,612 bytes, SHA-256
+  `BBEF445422AF1A2F06B12E8A0E121684603219CB7B48BF2C1C7D9DFA47C9CB02`; one
+  added rule: RustyFiles puts a Start-menu shortcut named after the entry's
+  `name` (user can turn it off), so `name` must be a valid file name and
+  add-ons must not create their own Start/HyperSearch shortcut. No impact on
+  rustypad (`name` is `rustypad`; it creates no shortcut). Releases API was
+  rate-limited (403) on this quick check; latest stable/prerelease were not
+  re-queried on 2026-12-29 (previously `v1.3.4` / `v1.3.5-beta.3`).
 - Live file-dialog checks in isolated `RUSTYPAD_CONFIG_DIR` (evidence in
   ignored `.agent/reports/live-dialog-*`): hook ON Open (EN/RU) and Save As
   (EN) in the running RustyFiles session with owner modality, Escape and
@@ -739,5 +768,6 @@ add-on was accepted/listed in RustyFiles' catalog; the listing was accepted on
 (tabs, find/replace, line numbers, recent files, font selection, drag and drop,
 larger files) — planned only, not implemented. The 0.1.1 release
 ("Fixes and integration") was published on 2026-12-28 as tag `v0.1.1`
-(`2f5f727`); the RustyFiles catalog still lists 0.1.0 until the 0.1.1 catalog
-update PR is merged (see above).
+(`2f5f727`); catalog PR #7111 was merged on 2026-12-28T15:08:44Z and the
+catalog now lists 0.1.1 (see above; public post-merge release verification
+still pending).

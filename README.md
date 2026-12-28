@@ -24,10 +24,10 @@ A small, native plain-text editor for Windows, built in Rust with GPUI as an ind
 </div>
 
 > [!NOTE]
-> rustypad is an independent MIT project. It is not a rustyfiles fork and is not affiliated with or endorsed by the rustyfiles author. It is listed in the rustyfiles add-on catalog as a community add-on marked **experimental** (the catalog still lists 0.1.0 until the 0.1.1 catalog update is merged; every new community add-on starts experimental). The binaries are not code-signed. Every screenshot shows made-up sample text (a multilingual "Hello, World!", emoji-prefixed code snippets and original ASCII cats); captions name the version it was taken from, and the add-on card in the hero is a local preview entry.
+> rustypad is an independent MIT project. It is not a rustyfiles fork and is not affiliated with or endorsed by the rustyfiles author. It is listed in the rustyfiles add-on catalog as a community add-on marked **experimental** (the catalog now lists 0.1.1; every new community add-on starts experimental). The binaries are not code-signed. Every screenshot shows made-up sample text (a multilingual "Hello, World!", emoji-prefixed code snippets and original ASCII cats); captions name the version it was taken from, and the add-on card in the hero is a local preview entry.
 
 > [!WARNING]
-> **Current status: 0.1.1 released.** Public release [`v0.1.1`](https://github.com/thebefast6239/rustypad/releases/tag/v0.1.1) was published on 2026-12-28 by GitHub Actions from tag `v0.1.1` (commit `2f5f727`); the official package is `rustypad-0.1.1-x64.zip` (6,575,782 bytes, SHA-256 `dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e`). The rustyfiles add-on catalog still lists 0.1.0 until the 0.1.1 catalog update is merged; catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (changes only `addons.json`; all build/test jobs in its upstream PR CI passed, and the overall red status comes from the pre-existing `deny` job failing on other upstream PRs too). See [What's new](#whats-new) and [Tests and verification](#tests-and-verification).
+> **Current status: 0.1.1 released and listed in the rustyfiles add-on catalog.** Public release [`v0.1.1`](https://github.com/thebefast6239/rustypad/releases/tag/v0.1.1) was published on 2026-12-28 by GitHub Actions from tag `v0.1.1` (commit `2f5f727`); the official package is `rustypad-0.1.1-x64.zip` (6,575,782 bytes, SHA-256 `dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e`). Catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was merged by maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit `9af8010`; only `addons.json`, +9/-9), and rustypad 0.1.1 (experimental) is now in **Settings → Add-ons**. See [What's new](#whats-new) and [Tests and verification](#tests-and-verification).
 
 ## What's new
 
@@ -56,7 +56,7 @@ Everything published is on the [releases page](https://github.com/thebefast6239/
 
 | How | What to do |
 |---|---|
-| **rustyfiles add-on** | Open **Settings → Add-ons**, find **rustypad** and press **Install** (the catalog still lists 0.1.0 as experimental until the 0.1.1 catalog update is merged). Press **Open** to start it |
+| **rustyfiles add-on** | Open **Settings → Add-ons**, find **rustypad** and press **Install** (the catalog lists 0.1.1 as experimental). Press **Open** to start it |
 | **Standalone** | Download `rustypad-0.1.1-x64.zip` from the release page, unpack `rustypad.exe` and run it. No installer, no administrator rights |
 | **Portable / test copy** | Run `test-addon.bat` to prepare an isolated rustyfiles test stand under `dist\test-addon` without touching your main rustyfiles settings |
 
@@ -182,7 +182,7 @@ The crate is split into desktop modules (`document`, `file_io`, `file_dialog`, `
 | `test-recovery-e2e.bat` | **8/8**, `E2E_RECOVERY_OK` |
 | `package.bat` | Local build PASS (`origin: local-build`; local-only hash/size are never catalog values) |
 | `addon-check.bat` | Stage A PASS; Stages B/C show `[----]` locally because the public release metadata is not copied into `dist\` (the 0.1.1 catalog entry/patch generated from the real release are in `dist\`) |
-| Catalog update prep | `prepare-addon-entry.ps1` fixed during the real run and run against the real `v0.1.1` release (exit 0) generates the updated `rustypad` entry and minimal patch; upstream catalog tests with the updated entry passed (13/13 `addons_page`, 1/1 `who_made_an_addon`); catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not merged). Its upstream PR CI run `52219521222` overall failed only because the pre-existing `deny` job fails on other upstream PRs too (build/test jobs including `test` passed; PR changes only `addons.json`); the catalog still lists 0.1.0 |
+| Catalog update | `prepare-addon-entry.ps1` fixed during the real run and run against the real `v0.1.1` release (exit 0) generated the updated `rustypad` entry and minimal patch; upstream catalog tests with the updated entry passed (13/13 `addons_page`, 1/1 `who_made_an_addon`); catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was **merged** 2026-12-28T15:08:44Z by maintainer `gelenmedya` (merge commit `9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9), and the catalog now lists rustypad 0.1.1 (experimental) in Settings → Add-ons. Public HTTPS install/live look/Remove with the published 0.1.1 package and a real public 0.1.0 → 0.1.1 update are still unverified |
 | Independent review | Round 1 on `50229b4`: APPROVE WITH FIXES (MEDIUM retarget bug + stale version/docs); round 2 on full candidate: APPROVE WITH FIXES (no BLOCKER/HIGH; documentation findings + fingerprint hardening); findings fixed; delta re-review confirmed |
 
 **Live checks on 2026-12-28** (isolated configs; evidence in `.agent/reports/`, not tracked): rustyfiles picker with hook enabled (Open EN/RU, Save As, overwrite prompt, opening an existing file, Cancel and focus restoration, Unicode + spaces, recovery during an open dialog, isolated env opens picker-only process in the isolated profile); standard modern Windows dialog with the hook disabled; recovered text after kill; isolated rustyfiles stand with public 0.1.0 install, local manifest simulation to local 0.1.1 (settings/recovery preserved, old version removed), Open/restore, Remove with unsaved text, standalone recovery/save and live `look.json` theme switch.
@@ -216,7 +216,7 @@ The crate is split into desktop modules (`document`, `file_io`, `file_dialog`, `
 | [ROADMAP.md](docs/ROADMAP.md) | 0.1.0, 0.1.1, 0.2.0 and later plans |
 | [RELEASE.md](docs/RELEASE.md) | Release stages, CI/release workflow, catalog update procedure |
 | [ADDON_COMPLIANCE.md](docs/ADDON_COMPLIANCE.md) | Requirement-by-requirement add-on audit |
-| [ADDON_SUBMISSION.md](docs/ADDON_SUBMISSION.md) | Catalog submission record (0.1.0) and 0.1.1 catalog update (release facts, PR draft, pending submission) |
+| [ADDON_SUBMISSION.md](docs/ADDON_SUBMISSION.md) | Catalog submission record (0.1.0) and merged 0.1.1 catalog update (release facts, PR #7111 merged, post-merge checks pending) |
 | [UPSTREAM_TRACKING.md](docs/UPSTREAM_TRACKING.md) | Audited rustyfiles revisions and contract tracking |
 | [CHANGELOG.md](CHANGELOG.md) | Version history |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Dependency licenses and notices |

@@ -4,15 +4,17 @@ This document describes how rustypad is put together and why, so a new
 developer or AI agent can continue without reading chat history. The released
 version is **0.1.1 - Fixes and integration**, released 2026-12-28 as tag
 `v0.1.1` = `2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main`
-= `origin/main` = tag; base commit `50229b4` plus 0.1.1 review/release
-commits; public CI run `52206337057` success; release workflow run `52209788540`
-both jobs success; release id `500278352`, 4 assets by `github-actions[bot]`,
-ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`). The RustyFiles catalog still
-lists 0.1.0 until the 0.1.1 catalog PR merges (its entry/patch were generated
-from the real release and upstream catalog tests passed; catalog PR
-[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
-merged — CI overall red only from the pre-existing upstream `deny` job; the
-build/test jobs passed; no PR change needed). 0.1.1 includes the COM file
+is 3 docs commits ahead of `origin/main`: `0168aa1`, `be6283e`, `b679e91`, not
+pushed; base commit `50229b4` plus 0.1.1 review/release commits; public CI run
+`52206337057` success; release workflow run `52209788540` both jobs success;
+release id `500278352`, 4 assets by `github-actions[bot]`, ZIP 6,575,782 bytes,
+SHA-256 `dafd1863...0a1c6e`). Catalog PR
+[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was **merged** by
+maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
+`9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9;
+maintainer comment 2026-12-28T15:09:04Z confirmed the changes and ZIP hash),
+so the RustyFiles catalog now lists **0.1.1** (experimental) in Settings →
+Add-ons. 0.1.1 includes the COM file
 dialogs/optional RustyFiles picker and
 symlink-aware/`ReplaceFileW` saves described below. Review history: round 1 on base `50229b4` **APPROVE WITH
 FIXES** (no BLOCKER/HIGH; MEDIUM retarget-to-missing-target bug, MEDIUM stale
@@ -595,11 +597,17 @@ back to the real Windows dialog if `--pick` fails or times out.
   `origin: local-build`, `built_at` 2026-12-28T03:17:25Z) must never be used as
   catalog provenance; the earlier 6,579,007-byte `07595d81...f7f9967` local
   build is historical. Catalog tests with the updated entry passed (13/13
-  `addons_page`, 1/1 `who_made_an_addon` at `fc23e843`); catalog still lists
-  0.1.0 and catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
-  merged (only `addons.json`; overall CI red only from the pre-existing
-  upstream `deny` job, build/test jobs passed).
+  `addons_page`, 1/1 `who_made_an_addon` at `fc23e843`); catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) merged
+  2026-12-28T15:08:44Z (merge commit `9af80104`; only `addons.json`, +9/-9) and
+  the catalog now lists 0.1.1 (experimental). Fresh upstream check 2026-12-29:
+  `main` = `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237);
+  `addons.json` 107,547 bytes, SHA-256
+  `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+  entries, `rustypad` index 23, last `rustytree`, entry equal to
+  `dist/addons-entry.json`; `docs/addons.md` gained the Start-menu shortcut rule
+  (no impact on rustypad); releases API rate-limited (403), latest stable/
+  prerelease not re-queried on 2026-12-29.
 - 0.1.1 file-dialog live checks (2026-12-28, isolated `RUSTYPAD_CONFIG_DIR`,
   evidence in ignored `.agent/reports/live-dialog-*`): hook ON Open EN/RU +
   Save As EN opened the RustyFiles picker in the running session with owner
@@ -661,7 +669,7 @@ back to the real Windows dialog if `--pick` fails or times out.
   (hook ON/OFF, RustyFiles running/not, picker file selection) which is done
   through manual/automated screen checks rather than `cargo test`.
 
-## Known limits (0.1.0 and 0.1.1 released; catalog still lists 0.1.0)
+## Known limits (0.1.0 and 0.1.1 released; catalog now lists 0.1.1)
 
 - Single window/document; no tabs, find/replace, line numbers, or recent files
   (planned for 0.2.0 only; not implemented in 0.1.1).
@@ -751,18 +759,18 @@ back to the real Windows dialog if `--pick` fails or times out.
   `31ceda6`, 2026-12-27) and `v0.1.1` (tag `v0.1.1` =
   `2f5f72737cc555e216760d1d3a391a53a1496925`, 2026-12-28, id `500278352`,
   4 assets by `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256
-  `dafd1863...0a1c6e`) exist; local `main` = `origin/main` = tag `v0.1.1`.
-  `rustypad` 0.1.0 is listed in upstream `addons.json` as a community add-on
-  marked `experimental`: PR
+  `dafd1863...0a1c6e`) exist; local `main` is 3 docs commits ahead of
+  `origin/main` (`0168aa1`, `be6283e`, `b679e91`). `rustypad` 0.1.0 was listed
+  in upstream `addons.json` as a community add-on marked `experimental`: PR
   [#7018](https://github.com/gelenmedya/rustyfiles/pull/7018) merged
   2026-12-27T21:05:44Z (merge commit `c4f5c954`; maintainer commit `471d0a4c`
   reformatted spacing/apostrophes only; 24th of 25 entries at verified `main`
-  `fc23e843`/`b7be8850`, last `dockplay`). The catalog still lists 0.1.0; the
-  0.1.1 entry/patch were generated from the real release and upstream catalog
-  tests passed; catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
-  merged; upstream PR CI red only from the pre-existing `deny` job on other
-  PRs; all build/test jobs passed).
+  `fc23e843`/`b7be8850`, last `dockplay`). Catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was merged
+  2026-12-28T15:08:44Z (merge commit `9af80104`; only `addons.json`, +9/-9;
+  maintainer comment 2026-12-28T15:09:04Z); the catalog now lists 0.1.1
+  (experimental; 29 entries at 2026-12-29 `main` `fecd741`, `rustypad` index
+  23, last `rustytree`, entry equal to `dist/addons-entry.json`).
 - ARM64 not built/verified; only x64 packaged.
 - HyperGlass stays `Starting` while the window is hidden, minimised, or fully
   covered (rf-glass design); it starts once visible and falls back if it fails.
@@ -775,7 +783,12 @@ back to the real Windows dialog if `--pick` fails or times out.
   verification and `prepare-addon-entry.ps1`). For 0.1.1, replace the existing
   entry (the rewritten/fixed script does this; the 0.1.1 live run exited 0 and
   upstream catalog tests with the updated entry passed 13/13 `addons_page` and
-  1/1 `who_made_an_addon` at `fc23e843`, 2907/2919 filtered out).
+  1/1 `who_made_an_addon` at `fc23e843`, 2907/2919 filtered out); PR #7111 is
+  merged (2026-12-28T15:08:44Z, merge commit `9af80104`) and 0.1.1 is listed in
+  the catalog (29 entries at 2026-12-29 `main` `fecd741`, `rustypad` index 23,
+  last `rustytree`, entry equal to `dist/addons-entry.json`), while public
+  HTTPS 0.1.1 install/live look/Remove and a real public update remain
+  unverified.
 - Real version-to-version update through a second public release is untested
   (only local same-bytes simulations and the 2026-12-28 isolated stand update
   using the local 0.1.1 ZIP exist). A real public 0.1.0 → 0.1.1 update (and

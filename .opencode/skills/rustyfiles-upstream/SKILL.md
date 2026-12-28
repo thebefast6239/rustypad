@@ -9,25 +9,44 @@ Use before integration, look/theme/material, CLI, packaging, catalog or release
 work. The detailed researched state lives in `docs/INTEGRATION.md`,
 `docs/UPSTREAM_TRACKING.md` and `docs/ADDON_COMPLIANCE.md`.
 
-## Verified baseline (fresh audit 2026-12-28 for 0.1.1; earlier checks 2026-12-27)
+## Verified baseline (fresh check 2026-12-29; earlier audits 2026-12-28 and 2026-12-27)
 
 - Repository: <https://github.com/gelenmedya/rustyfiles> (`main`).
-- **Latest fresh audit (2026-12-28, upstream-guardian for rustypad 0.1.1;**
+- **Latest fresh check (2026-12-29, post-merge; snapshots in ignored
+  `.agent/upstream/addons-after-merge.json` and
+  `.agent/upstream/addons-md-after-merge.md`):** `main` =
+  **`fecd741a94603deda796feb9a04ae74f13cfcd16`** (2026-12-29T01:14:20+03:00,
+  "Merge pull request #7237 from gad-ass: RustyTree joins the add-on list").
+  `addons.json` 107,547 bytes, SHA-256
+  `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+  entries, `rustypad` 24th (index 23, version 0.1.1, entry exactly equals
+  `dist/addons-entry.json`), last `rustytree`. `docs/addons.md` changed: 171
+  lines, 10,612 bytes, SHA-256
+  `BBEF445422AF1A2F06B12E8A0E121684603219CB7B48BF2C1C7D9DFA47C9CB02`; added a
+  Start-menu shortcut rule (RustyFiles puts a shortcut named after `name`,
+  user can disable; `name` must be a valid file name and add-ons must not
+  create their own Start/HyperSearch shortcut) — **no impact on rustypad**.
+  Releases API returned 403 (rate limit), so latest stable/prerelease were not
+  re-queried on 2026-12-29 (previous verified below); workspace version,
+  `rf-gpui` pin and `rf-glass` source were not re-read on 2026-12-29 (last
+  verified 2026-12-28). **No `look.json` or mandatory add-on contract change
+  for 0.1.1.**
+- **Earlier fresh audit (2026-12-28, upstream-guardian for rustypad 0.1.1;**
   full details condensed in ignored `.agent/reports/upstream-audit-0.1.1.md`):
-  `main` = **`fc23e84318373ce685a0fcde589f24454ef63ece`**
+  `main` = `fc23e84318373ce685a0fcde589f24454ef63ece`
   (2026-12-27T22:10:11Z, "rustyfiles 1.3.5-beta.3"). 15 commits since
   `b7be8850` with **zero net `.rs` changes** (translations in 47 languages,
-  macOS Cyberduck drop fix, version bump, merge). `docs/addons.md` unchanged
-  since `52ab3c6cf3e7badd11a17d3c54483bbd83ff5f72` (169 lines, SHA-256
-  `6A2FBFCAB3E8F999A7EA52772FCC31699C638206C9E37D0DD1B43874F5616517`);
+  macOS Cyberduck drop fix, version bump, merge). At that time `docs/addons.md`
+  was unchanged since `52ab3c6cf3e7badd11a17d3c54483bbd83ff5f72` (169 lines,
+  SHA-256 `6A2FBFCAB3E8F999A7EA52772FCC31699C638206C9E37D0DD1B43874F5616517`);
   `addons.json` byte-identical to baseline (91,383 bytes, SHA-256
   `8B12196161B279E9A8B32EF2B3DF460C39366C87744B5CA5CAE0B193E944C660`, 25
-  entries, `rustypad` 24th index 23, last `dockplay`). Releases: stable
-  `v1.3.4` (2026-12-24T18:21:28Z), latest prerelease `v1.3.5-beta.3` (id
-  500077607, published 2026-12-27T22:32:57Z); workspace version
-  `1.3.5-beta.3`; `rf-gpui` pin `99997d0a547bdcf5295c26cd5b29f4f0e21166e0`
-  unchanged; `rf-glass` source unchanged. **No add-on contract or `look.json`
-  change; no mandatory adaptation.**
+  entries, `rustypad` 24th index 23, last `dockplay`). Releases (last
+  verified): stable `v1.3.4` (2026-12-24T18:21:28Z), latest prerelease
+  `v1.3.5-beta.3` (id 500077607, published 2026-12-27T22:32:57Z); workspace
+  version `1.3.5-beta.3`; `rf-gpui` pin
+  `99997d0a547bdcf5295c26cd5b29f4f0e21166e0` unchanged; `rf-glass` source
+  unchanged.
 - **Freshly verified next earlier state:** `b7be8850e69ed6e1def58d20178dfd16e7b3a38d`
   (2026-12-27T21:26:12Z; checked identical 21:48–21:51 UTC; 187 commits ahead
   of `fc08c41`); `main` moved during the 21:25–21:33 UTC check from `471d0a4c`
@@ -40,7 +59,9 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   `11c2033`), `f93bce69c831abe3babf22aa9fc613f9701aeb69`,
   `c34d2e7cd7660bb8c5479c327942f16b53989e3c` (catalog tests),
   `f7e915ac076660c0ea38ae698cee5f5c40cafa46` (PR #7018 head), `c4f5c954`
-  (PR #7018 merge), `471d0a4c` (maintainer formatting commit), `64eaca6e`.
+  (PR #7018 merge), `471d0a4c` (maintainer formatting commit), `64eaca6e`,
+  `fc23e843` (2026-12-28), `713e7158`/`5627d0a`/`9af80104` (PR #7111),
+  `fecd741a` (2026-12-29).
 - **PR #7018 merged and listed** (complete discussion checked 2026-12-28: 3
   issue comments, 0 reviews, 0 review comments, no follow-up after merge; no
   other rustypad PR/issue): PR
@@ -51,24 +72,28 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   `c4f5c9542496a844658bcefc757f35142ab2d3de`. Maintainer commit `471d0a4c`
   ("rustypad's list entry is written like the others") reformatted only
   whitespace (6→2 spaces) and wrote `'` instead of `\u0027`; parsed JSON of the
-  entry equals the generated entry (key order identical). `rustypad` 0.1.0 is
-  listed as a community add-on marked **experimental** (like every new
+  entry equals the generated entry (key order identical). `rustypad` 0.1.0 was
+  listed then as a community add-on marked **experimental** (like every new
   community add-on): version 0.1.0, license MIT, `by: community`, author
   thebefast6239, `experimental: true`, release URL, SHA-256 `d1d6b8dc…880bd`,
   size 6528740, icon + 4 screenshots, no `uninstall`, no `locales`.
-- **Catalog at `fc23e843` (unchanged from `b7be8850`):** `addons.json` has
-  **25 entries**; `rustypad` is 24th (0-based index 23), 25th/last is
-  `dockplay` (PR #6876, added after rustypad). Earlier: `fc08c41` 21 entries
-  (last `obriva`; new `rustysweep`, `rfglide`, `obriva`); `f93bce69`/`c34d2e7c`
-  23 entries (last `rusty-rdc`; new `mrpicker`, `rusty-rdc`).
-- **Official requirements:** `docs/addons.md` is **unchanged since
-  `52ab3c6cf3e7badd11a17d3c54483bbd83ff5f72`** (2026-12-27T05:35:46Z; adds the
-  optional `locales` map — localized `summary`/`description`/`usage`, missing
-  fields fall back to English). Rules 1–7 unchanged. Confirmed at `fc23e843`:
-  lines 36–38 require source review + CI ZIP SHA-256 + **VirusTotal scan**
-  before a new entry/update; update = newer `version` + new files (~line 155);
-  PR title style example (~line 166): "MyAddon in the add-on list is 0.2.0";
-  update replaces the entry in place; install root
+- **Catalog at `fecd741a` (2026-12-29):** `addons.json` has **29 entries**;
+  `rustypad` is still 24th (0-based index 23, now version **0.1.1**), 29th/last
+  is `rustytree` (PR #7237). Earlier: at `fc23e843`/`b7be8850` 25 entries, last
+  `dockplay` (PR #6876, added after rustypad); `fc08c41` 21 entries (last
+  `obriva`; new `rustysweep`, `rfglide`, `obriva`); `f93bce69`/`c34d2e7c` 23
+  entries (last `rusty-rdc`; new `mrpicker`, `rusty-rdc`).
+- **Official requirements:** `docs/addons.md` changed on 2026-12-29 (171 lines,
+  10,612 bytes, SHA-256
+  `BBEF445422AF1A2F06B12E8A0E121684603219CB7B48BF2C1C7D9DFA47C9CB02`): added
+  the Start-menu shortcut rule (no impact on rustypad). Previously unchanged
+  since `52ab3c6cf3e7badd11a17d3c54483bbd83ff5f72` (2026-12-27T05:35:46Z; added
+  the optional `locales` map — localized `summary`/`description`/`usage`,
+  missing fields fall back to English). Rules 1–7 unchanged. Confirmed at
+  `fc23e843`: lines 36–38 require source review + CI ZIP SHA-256 + **VirusTotal
+  scan** before a new entry/update; update = newer `version` + new files (~line
+  155); PR title style example (~line 166): "MyAddon in the add-on list is
+  0.2.0"; update replaces the entry in place; install root
   `%LOCALAPPDATA%\rustyfiles-addons\<id>\<version>\` plus `current` junction
   (installed copies only; portable/`RUSTYFILES_CONFIG_DIR` copies use
   `<config>\addons\` and no `current`). Add-on settings/pages/editor
@@ -98,12 +123,24 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   `github-actions[bot]` (ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`).
   The updated entry/patch were generated from the real release and upstream
   catalog tests with the updated entry passed (13/13 `addons_page`, 1/1
-  `who_made_an_addon`); the catalog still lists 0.1.0 and catalog PR
+  `who_made_an_addon`); catalog PR
   [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (title `rustypad
   in the add-on list is 0.1.1`, head `5627d0a`, base `fc23e843`, only
-  `addons.json` +9/-9) is open, not merged — overall CI red only from the
-  pre-existing upstream `deny` job; the build/test jobs passed; no PR change
-  needed. Discord invite (owner-only optional; agents do not contact).
+  `addons.json` +9/-9) was merged by maintainer `gelenmedya` on
+  2026-12-28T15:08:44Z (merge commit
+  `9af801044d017ae152193ebc77310580fc39a352`), and the catalog now lists 0.1.1
+  (experimental); its pre-merge CI run `52219521222` overall failure was only
+  the pre-existing upstream `deny` job. Fresh 2026-12-29 check: `main` =
+  `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237 "RustyTree joins the
+  add-on list"); `addons.json` 107,547 bytes, SHA-256
+  `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+  entries, `rustypad` index 23, last `rustytree`, entry equal to
+  `dist/addons-entry.json`; `docs/addons.md` (171 lines, 10,612 bytes, SHA-256
+  `BBEF445422AF1A2F06B12E8A0E121684603219CB7B48BF2C1C7D9DFA47C9CB02`) gained a
+  Start-menu shortcut rule (`name` valid file name; no own Start/HyperSearch
+  shortcut) — no impact on rustypad; releases API rate-limited (403), latest
+  stable/prerelease not re-queried on 2026-12-29. Discord invite (owner-only
+  optional; agents do not contact).
 - **Since `fc08c41`:** contract paths unchanged: `docs/addons.md`, `addons.rs`,
   `addon_look.rs`, `rf-glass`, `rf-dialog`, `picker.rs`, `dialog_reg.rs`;
   `addons_page.rs` changes since `fc08c41` are only a 3-line hypersnip
@@ -113,9 +150,11 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   appended `dockplay`; then 15 commits to `fc23e843` with zero net `.rs`
   changes. Launch contract unchanged: `<exe> --theme <...> --lang <...>` + env
   `RUSTYFILES_LOOK` only; **no dialog env var or dialog API**.
-- No new public release beyond `v1.3.5-beta.3`: latest stable `v1.3.4`
-  (2026-12-24), latest prerelease `v1.3.5-beta.3` (2026-12-27), workspace
-  version `1.3.5-beta.3`; `rf-gpui` pin unchanged (`99997d0a...`). Installed
+- As last verified 2026-12-28 (not re-queried on 2026-12-29: Releases API
+  rate-limited 403): no public release beyond `v1.3.5-beta.3` — latest stable
+  `v1.3.4` (2026-12-24), latest prerelease `v1.3.5-beta.3` (2026-12-27),
+  workspace version `1.3.5-beta.3`; `rf-gpui` pin unchanged (`99997d0a...`).
+  Installed
   isolated test copy reported `1.3.5-nightly.20261225.g71619f2`; installed main
   copy later observed as `1.3.5-nightly.20261227.ga6a400d`. `crates/rf-glass/`
   is unchanged since the audit (`engine.rs` had earlier changed +63/-7 since
@@ -153,9 +192,10 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   warnings pre-existing upstream only; evidence
   `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
   `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`. Catalog
-  PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) for 0.1.1 is
-  open (not merged; overall CI red only from the pre-existing upstream `deny`
-  job; build/test jobs passed; no PR change needed).
+  PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) for 0.1.1 was
+  merged 2026-12-28T15:08:44Z (merge commit `9af80104`); catalog now lists 0.1.1
+  (experimental; 29 entries at 2026-12-29 `main` `fecd741a`, index 23, last
+  `rustytree`).
 - Upstream `Cargo.toml` pins GPUI crates from `rf-gpui` rev
   `99997d0a547bdcf5295c26cd5b29f4f0e21166e0` (unchanged); rustypad uses crates.io
   GPUI 0.3.0 + gpui-component 1.1.0 + one-line vendor renderer patch.
@@ -341,11 +381,12 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
 - Catalog test: run `cargo test -p rf-app --lib addons_page --locked` (+
   `who_made_an_addon`) in a separate RustyFiles copy with the final entry
   applied to `addons.json`.
-- Catalog listing/update: `rustypad` 0.1.0 is listed (community, experimental,
-  index 23 of 25 at `fc23e843`/`b7be8850`, last `dockplay`). For 0.1.1,
-  **replace** the existing `rustypad` entry in `addons.json` in place (new
-  `version`, release URL, SHA-256, size; preserve other entries/fields) — never
-  append a duplicate. `scripts/prepare-addon-entry.ps1` was rewritten for this
+- Catalog listing/update: `rustypad` **0.1.1** is listed (community,
+  experimental; PR #7111 merged 2026-12-28T15:08:44Z; 0.1.0 was the earlier
+  listing via PR #7018, 24th of 25 at `b7be8850`/`fc23e843`, last `dockplay`).
+  For a later version, **replace** the existing `rustypad` entry in
+  `addons.json` in place (new `version`, release URL, SHA-256, size; preserve
+  other entries/fields) — never append a duplicate. `scripts/prepare-addon-entry.ps1` was rewritten for this
   (offline mock 93 PASS/0 FAIL, 7 scenarios, PS 5.1/7.7.1); its first real run
   failed on a verification-dir bug (`git apply` inside the project worktree
   silently skipped the patch) and was fixed (`+26/-4`: `git init` verify temp
@@ -362,24 +403,33 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   (hash matches the published ZIP; verdict not inspected by agents). Upstream
   catalog tests with the updated entry passed (13/13 `addons_page`, 1/1
   `who_made_an_addon`). Catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
-  merged; title `rustypad in the add-on list is 0.1.1`, head
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (opened
+  2026-12-28T03:48:11Z; title `rustypad in the add-on list is 0.1.1`; head
   `thebefast6239:update-rustypad-0.1.1` at
-  `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`, base `main` `fc23e843`; only
-  `addons.json`, +9/-9; mergeable true, `mergeable_state: unstable`; 0
-  comments/reviews). Upstream PR CI run `52219521222` overall `failure`:
-  `check-linux`, `build-arm64`, `check-linux-app`, `test` and `build`
-  succeeded; only `deny` failed — pre-existing upstream issue on other PRs too
-  (PR #7112 same pattern; PR #7090 description notes it; exact cargo-deny log
-  requires GitHub sign-in). No PR change needed; wait for the maintainer.
-  Upstream `main` moves fast;
+  `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`; base `main` `fc23e843`; only
+  `addons.json`, +9/-9) was **merged** by maintainer `gelenmedya` on
+  2026-12-28T15:08:44Z (merge commit
+  `9af801044d017ae152193ebc77310580fc39a352` = base parent `713e7158` + head
+  `5627d0a`; 0 review comments, 0 review submissions, 1 issue comment).
+  Maintainer comment 2026-12-28T15:09:04Z confirmed the changes since 0.1.0 and
+  that the ZIP matches its hash; the catalog now lists 0.1.1 (experimental) in
+  Settings → Add-ons. The pre-merge PR CI run `52219521222` overall failure was
+  only the pre-existing upstream `deny` job (build/test jobs passed; PR #7112
+  same pattern; exact cargo-deny log requires GitHub sign-in). Fresh 2026-12-29
+  check: `main` = `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237
+  "RustyTree joins the add-on list"); `addons.json` 107,547 bytes, SHA-256
+  `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+  entries, `rustypad` still index 23, last `rustytree`, entry equal to
+  `dist/addons-entry.json`; `docs/addons.md` gained the Start-menu shortcut rule
+  (no impact on rustypad); releases API rate-limited (403), latest
+  stable/prerelease not re-queried on 2026-12-29. Upstream `main` moves fast;
   always re-fetch and re-verify before relying on these facts. 0.1.1 is
-  publicly released (tag `v0.1.1` = `2f5f727` on `main`; local `main` =
-  `origin/main` = tag; public CI run `52206337057` success; release workflow
-  run `52209788540` both jobs success; release id `500278352`, published
-  2026-12-28, 4 assets by `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256
-  `dafd1863...0a1c6e`); the catalog still lists 0.1.0. Keep `v0.1.0` and
-  `v0.1.1` immutable.
+  publicly released (tag `v0.1.1` = `2f5f727` on `main`; local `main` is 3 docs
+  commits ahead of `origin/main`: `0168aa1`, `be6283e`, `b679e91`, not pushed;
+  public CI run `52206337057` success; release workflow run `52209788540` both
+  jobs success; release id `500278352`, published 2026-12-28, 4 assets by
+  `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`).
+  Keep `v0.1.0` and `v0.1.1` immutable.
 
 ## Fresh-check workflow
 

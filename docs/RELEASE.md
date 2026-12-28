@@ -46,8 +46,9 @@ kept locally, ignored by Git, and are not part of the public repository.
   published with 4 assets (ZIP 6,528,740 bytes, SHA-256
   `d1d6b8dc28574082d88cecdad8d28852695efd3dbfabc86da5bcf45d143880bd`).
   **Done for 0.1.1 (2026-12-28):** tag `v0.1.1` =
-  `2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main` =
-  `origin/main` = tag); public CI run `52206337057` success; release workflow
+  `2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main` is 3 docs
+  commits ahead of `origin/main`: `0168aa1`, `be6283e`, `b679e91`, not pushed);
+  public CI run `52206337057` success; release workflow
   run `52209788540` both jobs success; release `v0.1.1` (id `500278352`, name
   "rustypad 0.1.1", published 2026-12-28T02:55:24Z, author
   `github-actions[bot]`) has 4 assets all uploaded by `github-actions[bot]`:
@@ -70,7 +71,7 @@ kept locally, ignored by Git, and are not part of the public repository.
   `b7be8850`/`fc23e843`, last `dockplay`). Maintainer commit `471d0a4c`
   reformatted only whitespace and apostrophe escaping; parsed JSON is
   identical. `docs/ADDON_SUBMISSION.md` keeps the historical 0.1.0 record and
-  the 0.1.1 catalog update section (release facts, PR draft, checklist).
+  the 0.1.1 catalog update section (release facts, merged PR #7111, checklist).
   **In progress for 0.1.1:** final catalog entry/patch **are** now generated
   from the real `v0.1.1` release by the fixed `prepare-addon-entry.ps1` (live
   run exit 0; `dist\addons-entry.json`, `dist\addons.json.new`, identical
@@ -80,18 +81,30 @@ kept locally, ignored by Git, and are not part of the public repository.
   passed / 0 failed / 0 ignored, 2907 filtered out; `who_made_an_addon` 1
   passed / 0 failed / 0 ignored, 2919 filtered out; `.agent/upstream-rustyfiles`
   at `fc23e843` with `dist/addons.patch` applied; evidence
-  `.agent/reports/upstream-catalog-tests-0.1.1.md`); catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is **open** (not
-  merged; title `rustypad in the add-on list is 0.1.1`, head `5627d0a`, base
-  `fc23e843`, only `addons.json` +9/-9, mergeable true/`unstable`, 0
-  comments/reviews). Its upstream PR CI run `52219521222` overall failed only
-  because the pre-existing upstream `deny` job fails on other upstream PRs too
-  (`check-linux`, `build-arm64`, `check-linux-app`, `test` and `build` passed;
-  exact cargo-deny log requires GitHub sign-in). No PR change is needed.
-  Outstanding: public HTTPS install/live look/Remove with the published 0.1.1
+  `.agent/reports/upstream-catalog-tests-0.1.1.md`). Catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was **merged**
+  by maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
+  `9af801044d017ae152193ebc77310580fc39a352` = base parent `713e7158` + head
+  `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`; only `addons.json`, +9/-9; 0
+  review comments, 0 review submissions, 1 issue comment). Maintainer comment
+  2026-12-28T15:09:04Z confirmed reading the changes since 0.1.0 and that the
+  ZIP matches its hash; the catalog now lists rustypad **0.1.1** (experimental)
+  in Settings → Add-ons. The pre-merge PR CI run `52219521222` had failed
+  overall only because of the pre-existing upstream `deny` job (build/test jobs
+  passed; unrelated PR #7112 same pattern; exact cargo-deny log requires GitHub
+  sign-in). Fresh upstream check 2026-12-29: `main` =
+  `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237 "RustyTree joins the
+  add-on list"); `addons.json` 107,547 bytes, SHA-256
+  `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+  entries, `rustypad` still index 23, last `rustytree`, entry equal to
+  `dist/addons-entry.json`; `docs/addons.md` gained the Start-menu shortcut rule
+  (171 lines, 10,612 bytes, SHA-256
+  `BBEF445422AF1A2F06B12E8A0E121684603219CB7B48BF2C1C7D9DFA47C9CB02`; no impact
+  on rustypad). Releases API was rate-limited (403) on this check; latest
+  stable/prerelease not re-queried on 2026-12-29. Outstanding (Stage C
+  post-merge): public HTTPS install/live look/Remove with the published 0.1.1
   package, and a real public 0.1.0 → 0.1.1 update (still untested; only local
-  simulations exist). The RustyFiles catalog still lists 0.1.0 until the PR is
-  merged. RustyFiles has no generic add-on
+  simulations exist). RustyFiles has no generic add-on
   Settings/editor contract; the "Use rustypad as the default text editor"
   integration is not implemented in 0.1.1 (manual workaround only; see
   `docs/INTEGRATION.md` §3.2).
@@ -376,9 +389,9 @@ artifact and becomes the release body.
 
 **0.1.1 public release (verified 2026-12-28):**
 
-- **Public repository:** <https://github.com/thebefast6239/rustypad>; local
-  `main` = `origin/main` = tag `v0.1.1` =
-  `2f5f72737cc555e216760d1d3a391a53a1496925`.
+- **Public repository:** <https://github.com/thebefast6239/rustypad>; tag
+  `v0.1.1` = `2f5f72737cc555e216760d1d3a391a53a1496925` on `origin/main`; local
+  `main` is 3 docs commits ahead (`0168aa1`, `be6283e`, `b679e91`, not pushed).
 - **CI run `52206337057`** (push `main`, `2f5f727`, attempt 1): **success**;
   job `161439591345` "Format, lint, test, build, audit (Windows x64)"
   2026-12-28T02:01:15Z–02:13:06Z; `Run tests` (`cargo test --locked`)
@@ -599,13 +612,14 @@ experimental (24th of 25 entries at verified `main` `b7be8850`, last
 `dockplay`). Maintainer commit `471d0a4c` reformatted the entry's whitespace and
 apostrophes only (semantic JSON identical).
 
-## Updating the listed add-on for 0.1.1 (release done; catalog PR #7111 open, not merged)
+## Updating the listed add-on for 0.1.1 (release done; PR #7111 merged; catalog lists 0.1.1)
 
-Status (2026-12-28): version is `0.1.1` in `Cargo.toml`, `Cargo.lock` root and
+Status (2026-12-29): version is `0.1.1` in `Cargo.toml`, `Cargo.lock` root and
 `assets/windows/rustypad.rc`. The COM file-dialog/picker work and
 symlink-aware/`ReplaceFileW` save safety plus review fixes are in the published
-`v0.1.1` release (tag `v0.1.1` = `2f5f727` on `main`; local `main` =
-`origin/main` = tag; public CI run `52206337057` success; release workflow run
+`v0.1.1` release (tag `v0.1.1` = `2f5f727` on `main`; local `main` is 3 docs
+commits ahead of `origin/main`: `0168aa1`, `be6283e`, `b679e91`, not pushed; no
+agent push; public CI run `52206337057` success; release workflow run
 `52209788540` both jobs success; release id `500278352`, published
 2026-12-28T02:55:24Z, 4 assets by `github-actions[bot]`; ZIP 6,575,782 bytes,
 SHA-256 `dafd1863...0a1c6e`). Full local `check.bat` (`RUSTYPAD_NO_PAUSE=1`)
@@ -627,13 +641,15 @@ run exited 0 against the public `v0.1.1` release, generating the updated entry
 and patch in gitignored `dist\` (see the section above). The owner supplied the
 new VirusTotal link for the published ZIP
 (<https://www.virustotal.com/gui/file/dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e>;
-hash matches; verdict not inspected by agents). The RustyFiles catalog still
-lists 0.1.0; upstream catalog tests with the updated entry passed (13/13
-`addons_page`, 1/1 `who_made_an_addon`); catalog PR
-[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
-merged; CI overall red only because the pre-existing upstream `deny` job fails
-on other PRs too — the 5 build/test jobs passed; no PR change needed, wait for
-the maintainer). Owner steps are also in the local Russian `OWNER_GUIDE.md`.
+hash matches; verdict not inspected by agents). The RustyFiles catalog now
+lists **0.1.1** (experimental); upstream catalog tests with the updated entry
+passed (13/13 `addons_page`, 1/1 `who_made_an_addon`); catalog PR
+[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was **merged** by
+maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
+`9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9); the
+pre-merge PR CI run `52219521222` overall failure was only the pre-existing
+upstream `deny` job (the 5 build/test jobs passed). Owner steps are also in the
+local Russian `OWNER_GUIDE.md`.
 
 1. **Done:** `main` pushed, public CI run `52206337057` green on `2f5f727`, tag
    `v0.1.1` pushed, release workflow run `52209788540` both jobs green,
@@ -662,28 +678,32 @@ the maintainer). Owner steps are also in the local Russian `OWNER_GUIDE.md`.
    filtered out); warnings pre-existing upstream only; evidence
    `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
    `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`.
-4. **Done (owner):** catalog PR
-   [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) opened
-   2026-12-28T03:48:11Z — only `addons.json` changed (+9/-9, replacing the
-   existing `rustypad` entry, new VirusTotal link included); title `rustypad
-   in the add-on list is 0.1.1`, head branch `thebefast6239:update-rustypad-0.1.1`
-   at `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`, base `main` `fc23e843`;
-   mergeable true, `mergeable_state: unstable`; 0 comments/reviews; not merged.
-   Upstream PR CI run `52219521222` overall `failure`: `check-linux`,
-   `build-arm64`, `check-linux-app`, `test` (Windows workspace tests passed)
-   and `build` succeeded; only `deny` failed — a pre-existing upstream issue on
-   other PRs too (e.g. unrelated PR #7112 has the same pattern; PR #7090's
-   description notes it), unrelated to rustypad (exact cargo-deny log requires
-   GitHub sign-in). **Do not change the PR**; wait for the maintainer.
-5. **Pending after merge:** verify a **real public 0.1.0 → 0.1.1 update** and
-   public HTTPS install/Open/live look/Remove with the published 0.1.1 package
-   in an isolated stand (`test-addon.bat` / `-PublicEntry` with the updated
-   entry); the 2026-12-28 local stand update used the local ZIP and is a local
-   simulation only. Also complete owner manual checks (`docs/MANUAL_TESTING.md`).
+4. **Done:** catalog PR
+   [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) merged by
+   maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
+   `9af801044d017ae152193ebc77310580fc39a352` = base `713e7158` + head
+   `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`; opened 2026-12-28T03:48:11Z;
+   only `addons.json` changed, +9/-9; 0 review comments, 0 review submissions,
+   1 issue comment). Maintainer comment 2026-12-28T15:09:04Z: "Merged, thank
+   you. I read the changes since 0.1.0 and the zip matches the hash. It's in
+   Settings > Add-ons now." The catalog now lists 0.1.1 (experimental); the
+   entry equals `dist/addons-entry.json`. The pre-merge PR CI run
+   `52219521222` overall failure was only the pre-existing upstream `deny` job
+   (`check-linux`, `build-arm64`, `check-linux-app`, `test` and `build`
+   passed; unrelated PR #7112 same pattern; exact cargo-deny log requires
+   GitHub sign-in).
+5. **Pending post-merge verification:** verify a **real public 0.1.0 → 0.1.1
+   update** and public HTTPS install/Open/live look/Remove with the published
+   0.1.1 package in an isolated stand (`test-addon.bat` / `-PublicEntry` with the
+   updated entry); the 2026-12-28 local stand update used the local ZIP and is a
+   local simulation only. Also complete owner manual checks
+   (`docs/MANUAL_TESTING.md`: full interactive `test-addon-lifecycle.bat`, DPI
+   125/150%, physical Cyrillic/IME, forced GPU/old-Windows fallback, owner
+   visual review, ARM64).
 6. Do not merge/replace the `v0.1.0` release; do not full-rerun `release.yml`
-   after publishing; keep `v0.1.0` and `v0.1.1` immutable; do not require the
-   maintainer to merge anything; agents never push, tag, open PRs or contact
-   the maintainer.
+   after publishing; keep `v0.1.0` and `v0.1.1` immutable; agents never push,
+   tag, open PRs or contact the maintainer. Local `main` is 3 docs commits ahead
+   of `origin/main` (`0168aa1`, `be6283e`, `b679e91`); no agent push.
 
 ## Testing the public release
 
@@ -777,9 +797,15 @@ the maintainer). Owner steps are also in the local Russian `OWNER_GUIDE.md`.
   **1 passed, 0 failed, 0 ignored** (2919 filtered out); warnings pre-existing
   upstream only; evidence `.agent/reports/upstream-catalog-tests-0.1.1.md`,
   logs `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`.
-  Catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is
-  open (not merged; overall CI red only from the pre-existing upstream `deny`
-  job; build/test jobs passed; no PR change needed).
+  Catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was
+  merged 2026-12-28T15:08:44Z by `gelenmedya` (merge commit `9af80104`; only
+  `addons.json`, +9/-9; catalog now lists 0.1.1). Fresh upstream check
+  2026-12-29: `main` =
+  `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237); `addons.json` 107,547
+  bytes, SHA-256 `F4E9AA72...25528548`, 29 entries, `rustypad` still index 23
+  (last `rustytree`), entry equal to `dist/addons-entry.json`; `docs/addons.md`
+  gained the Start-menu shortcut rule (no impact on rustypad); releases API
+  rate-limited (403), latest stable/prerelease not re-queried on 2026-12-29.
 
 ## Local lifecycle check (`test-addon-lifecycle.bat`)
 

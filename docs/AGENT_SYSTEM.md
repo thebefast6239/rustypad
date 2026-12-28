@@ -576,20 +576,24 @@ CI/tag release and public HTTPS RustyFiles install verification.
   2026-12-28 audit `fc23e843`, last `dockplay`; maintainer commit `471d0a4c`
   reformatted spacing/apostrophes only; full PR discussion: 3 issue comments, 0
   reviews, no follow-up after merge). `docs/ADDON_SUBMISSION.md` keeps the
-  historical 0.1.0 PR record and adds the 0.1.1 update draft.
+  historical 0.1.0 PR record and the 0.1.1 update section (PR #7111 merged
+  2026-12-28T15:08:44Z; catalog lists 0.1.1).
 - **0.1.1 release (2026-12-28; tag `v0.1.1` =
-  `2f5f72737cc555e216760d1d3a391a53a1496925` on `main`; local `main` =
-  `origin/main` = tag; base commit `50229b4` on `d674dd6` plus 0.1.1
+  `2f5f72737cc555e216760d1d3a391a53a1496925` on `main`; local `main` is 3 docs
+  commits ahead of `origin/main`: `0168aa1`, `be6283e`, `b679e91`, not pushed;
+  base commit `50229b4` on `d674dd6` plus 0.1.1
   review/release commits; version 0.1.1 in `Cargo.toml`, `Cargo.lock` root
   and `assets/windows/rustypad.rc`; public CI run `52206337057` success;
   release workflow run `52209788540` both jobs success; release id `500278352`
   "rustypad 0.1.1" published 2026-12-28T02:55:24Z with 4 assets by
   `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`;
-  catalog still lists 0.1.0 and catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
-  merged — its upstream PR CI run `52219521222` overall failed only from the
-  pre-existing upstream `deny` job on other PRs; the build/test jobs passed;
-  no PR change needed):**
+  catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was
+  merged 2026-12-28T15:08:44Z (merge commit
+  `9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9) and
+  the catalog now lists 0.1.1 (experimental) in Settings → Add-ons; the
+  pre-merge PR CI run `52219521222` overall failure was only the pre-existing
+  upstream `deny` job on other PRs; maintainer comment 2026-12-28T15:09:04Z
+  confirmed the changes and ZIP hash):**
   - Implemented and locally verified: COM
     `IFileOpenDialog`/`IFileSaveDialog` dialogs with `FileDialogError` localized
     modal error (Cancel is `Ok(None)`); **no environment mutation** (the
@@ -659,13 +663,16 @@ CI/tag release and public HTTPS RustyFiles install verification.
     simulation only (not the published 0.1.1 package); real public 0.1.0 →
     0.1.1 update and public HTTPS 0.1.1 install/live look/Remove untested;
     full interactive `test-addon-lifecycle.bat` not run end to end.
-  - Upstream audit 2026-12-28 (upstream-guardian): `main` = `fc23e843`
-    ("rustyfiles 1.3.5-beta.3"), 15 commits since `b7be8850`, zero net `.rs`
-    changes; follow-up check 2026-12-28T03:09:52Z found the same `main` (0
-    commits since; `.agent/reports/upstream-audit-0.1.1-public.md`);
-    `docs/addons.md` unchanged since `52ab3c6c`; `addons.json` byte-identical
-    to baseline (91,383 bytes, 25 entries, rustypad 24th, still lists 0.1.0,
-    last `dockplay`); no contract/`look.json` change; no mandatory adaptation.
+  - Upstream audit 2026-12-28 (upstream-guardian; historical — superseded by
+    PR #7111 merging): `main` = `fc23e843` ("rustyfiles 1.3.5-beta.3"), 15
+    commits since `b7be8850`, zero net `.rs` changes; follow-up check
+    2026-12-28T03:09:52Z found the same `main` (0 commits since;
+    `.agent/reports/upstream-audit-0.1.1-public.md`); `docs/addons.md` unchanged
+    since `52ab3c6c`; `addons.json` byte-identical to baseline (91,383 bytes, 25
+    entries, rustypad 24th, then still listed 0.1.0, last `dockplay`); no
+    contract/`look.json` change; no mandatory adaptation. Fresh 2026-12-29
+    check is recorded in the Catalog PR bullet below (`main` `fecd741a`,
+    `addons.json` 29 entries, rustypad index 23, last `rustytree`).
     RustyFiles has no generic add-on settings/editor contract
     (`has_settings("rustypad") == false`); the "Use rustypad as the default
     text editor" Settings integration is **not implemented** (manual
@@ -700,19 +707,32 @@ CI/tag release and public HTTPS RustyFiles install verification.
   - Catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111)
     (opened 2026-12-28T03:48:11Z; title `rustypad in the add-on list is 0.1.1`;
     head branch `thebefast6239:update-rustypad-0.1.1` at `5627d0a`; base `main`
-    `fc23e843`; only `addons.json`, +9/-9; mergeable true, `mergeable_state:
-    unstable`; 0 comments/reviews) is open and not merged. Upstream PR CI run
-    `52219521222` overall `failure`: `check-linux`, `build-arm64`,
-    `check-linux-app`, `test` (Windows workspace tests) and `build` succeeded;
-    only `deny` (`EmbarkStudios/cargo-deny-action@v2`) failed — pre-existing
-    upstream issue unrelated to rustypad (unrelated PR #7112 same pattern; PR
-    #7090 description notes it; exact log requires GitHub sign-in). Still
-    pending: wait for the maintainer (do not modify the PR), then verify public
-    HTTPS 0.1.1 install/Open/live look/Remove and a real public 0.1.0 → 0.1.1
-    update in an isolated stand; owner manual checks (`docs/MANUAL_TESTING.md`).
-    0.2.0 "Everyday comfort" features (tabs, find/replace, line numbers,
-    recent files, font selection, drag and drop, larger files) and optional
-    `locales` are planned only.
+    `fc23e843`; only `addons.json`, +9/-9) was **merged** by maintainer
+    `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
+    `9af801044d017ae152193ebc77310580fc39a352` = base parent `713e7158` + head
+    `5627d0a`; 0 review comments, 0 review submissions, 1 issue comment;
+    maintainer comment 2026-12-28T15:09:04Z confirmed the changes since 0.1.0
+    and that the ZIP matches its hash). The catalog now lists 0.1.1
+    (experimental) in Settings → Add-ons. Pre-merge PR CI run `52219521222`
+    had failed overall only from the pre-existing upstream `deny` job
+    (`check-linux`, `build-arm64`, `check-linux-app`, `test` and `build`
+    succeeded; unrelated PR #7112 same pattern; exact log requires GitHub
+    sign-in). Fresh upstream check 2026-12-29: `main` =
+    `fecd741a94603deda796feb9a04ae74f13cfcd16` (PR #7237 "RustyTree joins the
+    add-on list"); `addons.json` 107,547 bytes, SHA-256
+    `F4E9AA7224A1F41BB740D966914D9E0E0D72E5E81F1DA573AC928CF557528548`, 29
+    entries, `rustypad` still index 23, last `rustytree`, entry equal to
+    `dist/addons-entry.json`; `docs/addons.md` gained the Start-menu shortcut
+    rule (no impact on rustypad); releases API rate-limited (403), latest
+    stable/prerelease not re-queried on 2026-12-29. Still pending post-merge:
+    public HTTPS 0.1.1 install/Open/live look/Remove and a real public
+    0.1.0 → 0.1.1 update in an isolated stand; owner manual checks
+    (`docs/MANUAL_TESTING.md`: full interactive `test-addon-lifecycle.bat`, DPI
+    125/150%, physical Cyrillic/IME, forced GPU/old-Windows fallback, owner
+    visual review, ARM64). Local `main` is 3 docs commits ahead of `origin/main`
+    (`0168aa1`, `be6283e`, `b679e91`, not pushed). 0.2.0 "Everyday comfort"
+    features (tabs, find/replace, line numbers, recent files, font selection,
+    drag and drop, larger files) and optional `locales` are planned only.
   - Remaining manual/unverified: full interactive `test-addon-lifecycle.bat`,
     DPI 125/150%, physical Cyrillic/IME, forced GPU/old-Windows fallback, full
     appearance-control click-through, full native dialog visual pass,

@@ -113,17 +113,19 @@ cargo build --release --locked
 - Recovery writes serialise and write the whole document JSON synchronously on
   the UI thread every ≤2 s while typing/paused (large 16 MiB documents may
   jank; not benchmarked).
-- Single window/document; 0.1.0 is listed in RustyFiles (experimental, PR
-  #7018 merged 2026-12-27; 24th of 25 entries at `fc23e843`/`b7be8850`,
-  `docs/addons.md` and `addons.json` unchanged in the 2026-12-28 audit).
+- Single window/document; 0.1.0 was listed in RustyFiles first (experimental,
+  PR #7018 merged 2026-12-27; 24th of 25 entries at `fc23e843`/`b7be8850`),
+  and the catalog now lists **0.1.1** (experimental) after PR #7111 merged
+  2026-12-28T15:08:44Z (merge commit `9af80104`; fresh 2026-12-29 upstream
+  `main` `fecd741a`, 29 entries, `rustypad` index 23, last `rustytree`).
   **0.1.1 — Fixes and integration** is released (tag `v0.1.1` = `2f5f727` on
   `main`; public CI run `52206337057` success; release run `52209788540` both
   jobs success; release id `500278352`, published 2026-12-28, 4 assets by
   `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`; the
-  catalog still lists 0.1.0 until the 0.1.1 catalog PR merges — catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
-  merged; overall CI red only from the pre-existing upstream `deny` job, the
-  build/test jobs passed): RustyFiles-style COM file dialogs
+  RustyFiles catalog now lists 0.1.1 — catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) merged by
+  maintainer `gelenmedya` on 2026-12-28T15:08:44Z, merge commit
+  `9af801044d017ae152193ebc77310580fc39a352`, only `addons.json` +9/-9): RustyFiles-style COM file dialogs
   (`IFileOpenDialog`/`IFileSaveDialog`, `FileDialogError` localized modal error
   on failure, Cancel = `Ok(None)`, optional RustyFiles picker via its per-user
   hook when enabled, standard Windows dialog otherwise; **no environment
