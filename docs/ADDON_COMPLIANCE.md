@@ -1,5 +1,13 @@
 # Add-on compliance audit — rustypad 0.1.1 released and listed in the catalog
 
+> **Development delta (unreleased):** The historic 0.1.1 registry and removal
+> findings below apply to the release. A future package containing opt-in `.txt`
+> registration requires `"uninstall": "--uninstall"` under rule 5, disclosure
+> of current-user registry changes and verification of cleanup on Windows.
+> [Legacy removal compatibility](INTEGRATION.md#editor-integration-unreleased)
+> is a rollout prerequisite. The separate host patch is unmerged. Start
+> shortcuts remain the host's responsibility.
+
 Audited against RustyFiles `docs/addons.md` and actual upstream source. The
 released version is **0.1.1 — Fixes and integration** (tag `v0.1.1` =
 `2f5f72737cc555e216760d1d3a391a53a1496925` on `main`; local `main` is 3 docs

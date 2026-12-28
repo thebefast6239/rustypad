@@ -6,7 +6,18 @@ real check, keep the date truthful, and record sources. Detailed integration
 research lives in `docs/INTEGRATION.md`; compliance status in
 `docs/ADDON_COMPLIANCE.md`.
 
-## Last verified check
+## Editor integration check — 2026-12-29
+
+Host patch base: `e3a96bd7d25b89a61e3a8f1fc2baf2e6011969d4` (31 catalog
+entries, rustypad 0.1.1). Cross-check at `ea2ab814`: same shortcut policy
+and no generic add-on editor/settings API. Installed nightly `a6a400d`
+and stable 1.3.5 (`f64254b4`) predate `d8afc6f8` (PR #7238), which extends
+Start shortcuts to all openable add-ons. `rf-win/src/apps.rs` also reads
+Start links missing from AppsFolder when Explorer is absent. See
+[editor integration](INTEGRATION.md#editor-integration-unreleased) and the
+[host patch](../integration/). No change to the pinned `rf-glass` revision.
+
+## Earlier post-merge check
 
 - **Checked on:** **2026-12-29** (fresh post-merge check; snapshots in
   ignored `.agent/upstream/addons-after-merge.json` and

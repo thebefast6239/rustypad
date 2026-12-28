@@ -1,5 +1,37 @@
 # Project status
 
+## Local development — 2026-12-29
+
+The release remains 0.1.1. Development builds support opt-in Windows `.txt`
+registration, `--uninstall` and standalone following of the installed look.
+The [separate RustyFiles patch](../integration/) adds an Add-ons page and
+F4 choice. In an isolated Windows copy, the page opened a blank editor,
+Tools switched between Notepad and rustypad, and F4 opened two scratch
+files in separate windows (including Cyrillic and spaces). The editor's
+Russian settings menu showed Follow checked, the `.txt` dialog opened,
+and isolation blocked registration. Registry tests use rolled-back transactions
+under a synthetic root. Windows default confirmation, real-profile registration
+and removal, and deployment of the host patch remain unverified. The RustyFiles
+`launch_probe` example found and launched a user shortcut through `current`.
+Windows `Get-StartApps` did not list it with Explorer absent.
+In an isolated local update simulation (0.1.1 → development ZIP labeled
+0.1.2), the F4 preference persisted and both windows ran from the new folder.
+Removing the preview reset F4 to Automatic and hid the page. Reinstalling
+preserved Automatic; choosing rustypad again survived a restart. A stale
+manifest without `uninstall` blocked removal of the simulated newer version,
+showed a refresh message and preserved the executable and editor choice.
+The host debug build succeeded with warnings; 46 targeted host tests passed.
+The patch passed forward and reverse application checks. In a separate
+redirected Windows profile, an unflagged standalone launch picked up the
+installed look file's language and changed its title from Russian to English
+live. A full before/after palette comparison was inconclusive.
+The development checkout passed `check.bat`, 8/8 recovery checks, and
+131 executed Rust tests (142 reported; 11 symlink cases skipped with Windows
+error 1314). The offline catalog transformation was exercised in Windows
+PowerShell 5.1 and PowerShell 7. See
+[rollout constraints](INTEGRATION.md#editor-integration-unreleased).
+The following status history concerns released builds.
+
 Last updated: 2026-12-29
 
 **Current repository/released version: 0.1.1 — Fixes and integration

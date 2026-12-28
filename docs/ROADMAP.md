@@ -1,5 +1,10 @@
 # Roadmap
 
+**Unreleased integration work:** validate the [F4 and Settings host patch](../integration/)
+with upstream, coordinate removal compatibility before changing the catalog,
+and verify opt-in Windows `.txt` selection and cleanup on a disposable profile.
+Published 0.1.1 remains unchanged.
+
 rustypad grows in small, stable steps. Each milestone ships only after the
 previous one is tested and stable. No dates are promised. The 0.1.0 add-on was
 accepted into the RustyFiles add-on catalog on 2026-12-27 (listed as

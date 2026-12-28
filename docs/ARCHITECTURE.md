@@ -1,5 +1,18 @@
 # Architecture
 
+## Unreleased changes: editor integration
+
+`app::run` handles exact `--uninstall` before recovery. `associations.rs`
+provides opt-in, transactional Windows `.txt` registration and ownership-checked
+cleanup. The Settings dialog runs the registry operation on the background
+executor and opens Windows Default Apps on the UI thread after success.
+`look::startup_path` respects `RUSTYFILES_LOOK` and installed add-on layouts;
+standalone Windows launches also follow `%LOCALAPPDATA%\rustyfiles-addons\look.json`
+unless isolated. `FollowRustyFiles` stays the default; explicit local themes persist.
+The [F4 patch](../integration/) is compiled separately in RustyFiles.
+See [integration](INTEGRATION.md#editor-integration-unreleased) for ownership,
+removal and compatibility constraints. The 0.1.1 sections below describe the release.
+
 This document describes how rustypad is put together and why, so a new
 developer or AI agent can continue without reading chat history. The released
 version is **0.1.1 - Fixes and integration**, released 2026-12-28 as tag

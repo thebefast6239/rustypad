@@ -77,7 +77,7 @@ The release ZIP contains exactly `rustypad.exe`, `README.md`, `LICENSE` and `THI
 | **Appearance** | Live rustyfiles `look.json` following: themes, semantic palette, accent, font, text scaling, language, materials and HyperGlass values |
 | **Materials** | Solid, Mica, Mica Alt, Acrylic (Windows DWM) and HyperGlass through rustyfiles' `rf-glass`, with Acrylic/Solid fallbacks |
 | **Languages** | English and Russian, switched live from rustyfiles; English fallback; document text is never translated |
-| **Quiet** | No Electron/WebView, no accounts, no telemetry, no ads, no background network calls, no registry writes, no self-updater |
+| **Quiet** | No Electron/WebView, no accounts, no telemetry, no ads, no background network calls, no self-updater |
 
 ### Appearance
 
@@ -129,10 +129,11 @@ rustyfiles launches add-ons with `--theme` and `--lang` and sets `RUSTYFILES_LOO
 rustypad is built as a rustyfiles add-on and works standalone as well.
 
 - **Look and language:** reads `RUSTYFILES_LOOK` (when set) or `<add-ons folder>\look.json` two folders above the program, and watches it live. The interface language follows the rustyfiles look file or `--lang`.
-- **Add-on lifecycle:** installed, updated and removed by rustyfiles; no `uninstall` argument is needed because rustypad changes nothing outside its own settings and recovery folders. Settings (`%APPDATA%\rustypad\settings.json`) and recovery data survive updates and removal.
+- **Add-on lifecycle:** installed, updated and removed by rustyfiles. Settings (`%APPDATA%\rustypad\settings.json`) and recovery data survive updates and removal. Installed builds of rustyfiles containing [#7238](https://github.com/gelenmedya/rustyfiles/pull/7238) manage Start and HyperSearch shortcuts when the Start option is on.
 - **Open/Save dialogs:** rustypad uses the standard modern COM dialogs. rustyfiles' optional per-user hook can present its own picker when the user has enabled **"rustyfiles in Open / Save dialogs"**. This hook is not a documented add-on API; when it is disabled or unavailable, the standard modern Windows dialog is used. `RUSTYFILES_WINDOWS_DIALOG=1` and `RUSTYFILES_DIALOG_OFF=1` bypass the hook for testing.
 - **Environment stays untouched:** rustypad does not clear or rewrite `RUSTYFILES_CONFIG_DIR`, `RUSTYFILES_INSTANCE`, `RUSTYFILES_MULTI_INSTANCE` or `RUSTYFILES_LOOK`. An isolated rustyfiles instance keeps its picker in its own config/instance group; if no rustyfiles instance is running in that group, rustyfiles' `--pick` helper starts a picker-only process with the same isolated config.
-- **Default text editor:** the desired **rustyfiles → Add-ons → rustypad → Settings → "Use rustypad as the default text editor"** toggle is **not implemented**, because rustyfiles currently has no generic add-on settings or editor-registration API (settings pages are hardcoded for five first-party add-ons). A manual workaround is to choose **Settings → System → Tools → Text editor (F4) → Browse** and select `%LOCALAPPDATA%\rustyfiles-addons\rustypad\current\rustypad.exe`; this works for installed rustyfiles copies only, breaks for portable/isolated copies and versioned paths, and multi-file F4 opens only the first file. rustypad never changes that setting by itself. Details and the upstream proposal are in [docs/INTEGRATION.md](docs/INTEGRATION.md).
+- **Text editor (F4):** the [proposed rustyfiles patch](integration/) adds an Add-ons page and a rustypad button in System → Tools. On unpatched installed copies, Browse to `%LOCALAPPDATA%\rustyfiles-addons\rustypad\current\rustypad.exe` for single-file F4. The patch also opens multiple selected files in separate windows.
+- **Windows .txt default (unreleased):** use **Settings → .txt files in Windows → Set up**, then choose rustypad for `.txt` in Windows. To undo, select another default in Windows and use **Remove listing** before moving or deleting a standalone copy. This command is absent from the published 0.1.1 ZIP. See [integration details](docs/INTEGRATION.md#editor-integration-unreleased).
 
 > [!IMPORTANT]
 > The rustyfiles picker and the `current` junction layout are not documented add-on APIs. They are used as the upstream application provides them and may change. See [docs/INTEGRATION.md](docs/INTEGRATION.md) and [docs/UPSTREAM_TRACKING.md](docs/UPSTREAM_TRACKING.md).
@@ -203,8 +204,8 @@ The crate is split into desktop modules (`document`, `file_io`, `file_dialog`, `
 - Settings: `%APPDATA%\rustypad\settings.json` (legacy `%APPDATA%\RustyPad\settings.json` read fallback). Only appearance mode, local theme and word wrap.
 - Recovery: `%LOCALAPPDATA%\rustypad\recovery\recovery-<pid>-<stamp>.json` (unsaved text only, while modified).
 - `RUSTYPAD_CONFIG_DIR` redirects settings and recovery for tests; `RUSTYFILES_LOOK`/`look.json` is read-only to rustypad.
-- **No network access, no telemetry, no ads, no accounts, no self-updater.** No registry writes, no autostart entries, no file associations, no administrator requests. Document contents never appear in logs, settings or error messages; recovery snapshots are the only place document text is stored.
-- rustypad keeps nothing inside the versioned add-on folder and never modifies rustyfiles settings or Windows file associations. See [SECURITY.md](SECURITY.md).
+- **No network access, no telemetry, no ads, no accounts, no self-updater.** No autostart entries or administrator requests. Document contents never appear in logs, settings or error messages.
+- rustypad leaves rustyfiles preferences and the Windows default choice to the user. The optional `.txt` listing uses the current user's registry. See [SECURITY.md](SECURITY.md).
 
 ## Documentation
 

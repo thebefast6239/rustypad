@@ -1,5 +1,59 @@
 # RustyFiles integration research and contract
 
+## Editor integration (unreleased)
+
+The released add-on and catalog remain at 0.1.1. Three independent choices
+determine how a file opens:
+
+- **Start and HyperSearch** use shortcuts managed by installed RustyFiles
+  builds containing [#7238](https://github.com/gelenmedya/rustyfiles/pull/7238).
+  The December 27 nightly `a6a400d` and stable 1.3.5 still limit them to four
+  add-ons. A user shortcut to `rustypad\current\rustypad.exe` works on older
+  installed copies with the junction. The add-on itself never creates shortcuts.
+- **F4 / Edit** belongs to RustyFiles. The [separate host patch](../integration/)
+  adds a Windows-only settings page and Tools choice. There is no automatic
+  switch on install or update. The host resolves `addon:rustypad` through
+  `installed.json`, passes theme, language and look, and opens up to 20 files
+  in separate processes with `--` before each path. The choice also works
+  without a `current` junction. Remove resets only that selection. The host
+  displays launch errors. A missing add-on outside normal removal requires
+  selecting Automatic or another editor.
+- **Windows `.txt`** is an explicit action in the development editor:
+  Settings → .txt files in Windows → Set up. It registers a candidate for this
+  user, calls `SHChangeNotify`, and opens
+  [Default Apps](https://learn.microsoft.com/windows/apps/develop/launch/launch-default-apps-settings)
+  with `ms-settings:defaultapps?registeredAppUser=rustypad`. The user chooses
+  `.txt` and confirms the editor. This does not intercept `notepad.exe`, change
+  `UserChoice`, or write a RustyFiles setting. No elevation is requested.
+
+`src/associations.rs` uses a transaction under `HKCU\Software` for
+`Classes\rustypad.Text` (owner, command, icon and capabilities),
+`Classes\.txt\OpenWithProgids` (named value `rustypad.Text`) and
+`RegisteredApplications` (named value `rustypad`). An installed add-on needs
+a `current` junction pointing at this copy for setup. Standalone registration
+uses the executable's actual path. Remove the listing before moving a standalone
+copy. Portable add-on installations without a junction cannot register.
+`RUSTYPAD_CONFIG_DIR` or `RUSTYFILES_CONFIG_DIR` isolates the app from system
+registration. Setup rejects conflicting values and paths containing `%`.
+Cleanup checks ownership, removes only matching values, prunes empty private
+keys and tolerates a missing junction. Shared keys remain. Select a different
+Windows default first. Only the exact single argument `--uninstall` performs
+headless cleanup, before any settings, recovery or UI startup.
+
+**Catalog rollout prerequisite.** RustyFiles reads `uninstall` from the
+current catalog even when an older release is installed. On unpatched hosts
+0.1.0/0.1.1 would open a normal window for this unknown flag, potentially
+show recovery, and be terminated after up to two minutes. Coordinate a safe
+rollout with the maintainer before adding this field. The host patch skips
+legacy versions and retains newer installations if the cleanup argument is
+missing or invalid, spawning fails, cleanup fails or the wait times out.
+The entry generator requires `-LegacyRemovalReviewed` to introduce the
+field for a release newer than 0.1.1. Never attach it to the old releases.
+`-SkipPackage` with a reused local ZIP omits the field; rebuild from source
+for lifecycle testing. Do not distribute this development build as 0.1.1.
+
+The release audits below refer to their stated revisions.
+
 This document records what the RustyFiles desktop ecosystem actually supports
 for add-ons and how rustypad integrates with it, based on upstream source code
 rather than assumptions. rustypad is an independent MIT project and does not
@@ -136,7 +190,7 @@ claim partnership with or endorsement by the RustyFiles author.
   or `WM_CLOSE` is sent; `addons_page.rs:786-858` at `11c2033`), then
   `folder_procs::end_in` calls `TerminateProcess(handle, 1)`
   (`folder_procs.rs:43-61`), and `addons::remove` deletes the add-on folder
-  only. It does not delete data elsewhere. rustypad changes nothing outside its
+  only. It does not delete data elsewhere. Released 0.1.1 changes nothing outside its
   own settings/recovery, so **no `uninstall` argument is needed**; because
   Remove force-terminates a running rustypad with unsaved text, the recovery
   snapshot in `%LOCALAPPDATA%\rustypad\recovery` (or the isolated config's
@@ -223,7 +277,7 @@ claim partnership with or endorsement by the RustyFiles author.
   an add-on is opened from the store; this is an upstream limitation, not a
   catalog blocker per `docs/addons.md`. RustyFiles never changes Windows file
   associations itself.
-- No context-menu integration is invented; rustypad does not modify registry
+- No context-menu integration is invented; released 0.1.1 does not modify registry
   associations, Windows "Open with", or RustyFiles settings.
 
 ### 3.1 RustyFiles' own Open/Save picker and rustypad file dialogs (research 2026-12-27/28)
@@ -372,12 +426,12 @@ the default text editor" is **not implemented in 0.1.1**. Findings:
   `workspace::edit_in_text_editor(paths, text_editor_path)`: `notepad.exe`
   starts one process per file (max 20); any other program gets **all selected
   paths in one process**, cwd = first file's folder, **no**
-  `--theme`/`--lang`/`RUSTYFILES_LOOK`; spawn failure only logs `log::warn!`
-  (no UI, no fallback). Also used by "Edit settings file". File-types rules
+  `--theme`/`--lang`/`RUSTYFILES_LOOK`. Current `e3a96bd` reports launch
+  failures with a notice. Also used by "Edit settings file". File-types rules
   (`OpenRule`, raw paths) are separate; RustyFiles never changes Windows
   associations. rustypad accepts only one path and ignores extra positional
-  arguments, so multi-select F4 opens only the first file. The owner currently
-  has Zed configured; nothing may silently replace that setting.
+  arguments, so multi-select F4 opens only the first file. Settings history
+  can contain earlier choices; only the active setting determines F4.
 - **Manual workaround (partial, user action required):** in RustyFiles choose
   Settings → System → Tools → Text editor (F4) → Browse and select
   `%LOCALAPPDATA%\rustyfiles-addons\rustypad\current\rustypad.exe` for
@@ -387,7 +441,7 @@ the default text editor" is **not implemented in 0.1.1**. Findings:
   stores a raw path. No theme/lang arguments are passed, but rustypad's
   standalone look lookup (`..\..\look.json`) works in the standard add-on
   layout. rustypad never changes `text_editor_path`.
-- **Required upstream enhancement (not implemented, no contact/PR):** a
+- **Host changes proposed (see the separate patch above):** a
   hardcoded rustypad settings page/toggle modeled on inalterm PR #2969 or a
   generic manifest capability (e.g. `roles: ["text-editor"]`), plus
   add-on-aware `edit_in_text_editor` (stable resolution via
@@ -490,12 +544,12 @@ Settings menu after a local override. rustypad never writes `look.json`.
   junctions are resolved first and the link target is updated). Nothing is
   written inside the add-on folder; no files outside these locations are
   modified.
-- Registry: read-only DWM accent and Windows build number (`HKLM` CurrentVersion),
+- Registry in released 0.1.1: read-only DWM accent and Windows build number (`HKLM` CurrentVersion),
   and read-only UI language API. No registry writes, no autostart entries, no
   scheduled tasks, no services, no file associations, no admin requests.
 - Network: **none** in rustypad (no HTTP client dependency, no updater, no
   telemetry). RustyFiles itself handles catalog/download/updates.
-- Other processes: none started/modified by rustypad (native COM file dialogs
+- Other processes in released 0.1.1: none started/modified by rustypad (native COM file dialogs
   run in-process on an STA thread; `rf-glass` attaches to its own window only;
   the optional RustyFiles picker is opened by RustyFiles' own per-user COM hook,
   not by a rustypad process). rustypad **does not modify its environment**:
@@ -503,7 +557,7 @@ Settings menu after a local override. rustypad never writes `look.json`.
   and `RUSTYFILES_LOOK` are inherited unchanged, so the picker stays in the
   launching instance/config group (the earlier clearing attempt was removed;
   see §3.1).
-- Uninstall argument: not needed and not implemented because rustypad changes
+- Uninstall argument in released 0.1.1: not needed because that version changes
   nothing outside its own settings/recovery; `docs/addons.md` only asks for
   `uninstall` when something outside its own folder/settings is changed.
 

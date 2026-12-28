@@ -6,7 +6,9 @@ below. Transitive dependencies are pinned in `Cargo.lock`; most are dual
 licensed under MIT or Apache-2.0, with a smaller number under permissive
 licenses such as BSD, ISC, Unicode-3.0, Zlib, BSL-1.0, MPL-2.0, or CC0-1.0.
 
-No RustyFiles source code is copied into this repository. RustyFiles' HyperGlass
+The optional host patch contains RustyFiles context under
+[`integration/LICENSE.rustyfiles`](integration/LICENSE.rustyfiles).
+RustyFiles' HyperGlass
 engine is used as the pinned git dependency `rf-glass` (RustyFiles is MIT
 licensed, Copyright (c) 2026 Özer Güzel), and the official RustyFiles default
 file icon `file.svg` is included as the title-bar interface asset (see
@@ -22,7 +24,8 @@ license file are documented in `vendor/gpui_renderer_d3d11/README.md`.
 | [`gpui`](https://crates.io/crates/gpui) | 0.3.0 | Apache-2.0 | GPU-accelerated native windowing and UI |
 | [`gpui_platform`](https://crates.io/crates/gpui_platform) | 0.3.0 | Apache-2.0 | Platform backend selection |
 | [`gpui-component`](https://crates.io/crates/gpui-component) | 1.1.0 | Apache-2.0 | Multiline text editing surface (`TextareaState`) |
-| [`windows`](https://crates.io/crates/windows) | 0.62.x | MIT OR Apache-2.0 | Native Open / Save As common dialogs and owner window handle |
+| [`windows`](https://crates.io/crates/windows) | 0.62.x | MIT OR Apache-2.0 | Native dialogs, Windows integration, shell notifications and Default Apps |
+| [`winreg`](https://crates.io/crates/winreg) | 0.56.0 | MIT | Transactional per-user registration and cleanup of the optional .txt listing |
 | [`raw-window-handle`](https://crates.io/crates/raw-window-handle) | 0.6.x | MIT OR Apache-2.0 OR Zlib | Extracting the native window handle for dialog ownership |
 | [`serde`](https://crates.io/crates/serde) | 1.0.x | MIT OR Apache-2.0 | Settings serialization |
 | [`serde_json`](https://crates.io/crates/serde_json) | 1.0.x | MIT OR Apache-2.0 | Settings file format |

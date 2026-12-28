@@ -5,6 +5,14 @@ All notable changes to rustypad are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Offer rustypad for `.txt` files through Windows Default Apps on request,
+  with per-user cleanup through Remove listing or `--uninstall`.
+- Follow installed RustyFiles from standalone launches by default.
+- Include a separate proposed RustyFiles patch for the Add-ons settings
+  page, direct F4 selection and one window per selected file.
+
 ## [0.1.1] — Fixes and integration (released 2026-12-28)
 
 Released as tag `v0.1.1` at commit
