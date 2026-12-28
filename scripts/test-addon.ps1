@@ -140,6 +140,10 @@ if ($publicEntryData) {
         usage        = $publicEntryData.usage
         screenshots  = $publicEntryData.screenshots
     }
+    if ($publicEntryData.PSObject.Properties['uninstall']) {
+        if ([version]$version -le [version]'0.1.1' -or $publicEntryData.uninstall -cne '--uninstall') { Fail 'Unexpected uninstall argument.' }
+        $localEntry['uninstall'] = '--uninstall'
+    }
     $manifest = [ordered]@{ addons = @($localEntry) }
 } else {
     $manifest = [ordered]@{
@@ -166,6 +170,8 @@ if ($publicEntryData) {
             }
         )
     }
+    # A reused ZIP could be a legacy editor that opens a window for unknown flags.
+    if (-not $SkipPackage) { $manifest.addons[0]['uninstall'] = '--uninstall' }
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 8
 [System.IO.File]::WriteAllText($manifestPath, $manifestJson + "`n", (New-Object System.Text.UTF8Encoding($false)))

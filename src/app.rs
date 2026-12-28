@@ -126,6 +126,8 @@ enum MenuAction {
     ToggleWordWrap,
     AppearanceFollowRustyFiles,
     AppearanceLocal(ThemeSetting),
+    #[cfg(windows)]
+    TextDefaults,
     About,
 }
 
@@ -158,13 +160,15 @@ enum Dialog {
         kind: ConflictKind,
         continuation: Option<PendingAction>,
     },
-    Error {
+    Message {
         title: String,
         message: String,
     },
     Recovered {
         record: RecoveryRecord,
     },
+    #[cfg(windows)]
+    TextDefaults,
     About,
 }
 
@@ -337,7 +341,7 @@ impl Editor {
             if let Err(error) = this.try_load_path(&path, window, cx) {
                 let title = i18n::text(this.language, Key::ErrorOpenTitle).to_string();
                 let message = i18n::read_error_message(this.language, &error);
-                this.open_dialog(Dialog::Error { title, message }, window, cx);
+                this.open_dialog(Dialog::Message { title, message }, window, cx);
             }
         } else if let Some(record) = state.recoverable {
             this.open_dialog(Dialog::Recovered { record }, window, cx);
@@ -839,7 +843,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.open_dialog(
-            Dialog::Error {
+            Dialog::Message {
                 title: title.to_string(),
                 message,
             },
@@ -1285,7 +1289,9 @@ impl Editor {
             Some(Dialog::Unsaved { action }) => self.unsaved_save(action, window, cx),
             Some(Dialog::Conflict { .. }) => self.cancel_dialog(window, cx),
             Some(Dialog::Recovered { record }) => self.restore_recovered(record, window, cx),
-            Some(Dialog::Error { .. } | Dialog::About) => self.close_dialog(window, cx),
+            #[cfg(windows)]
+            Some(Dialog::TextDefaults) => self.close_dialog(window, cx),
+            Some(Dialog::Message { .. } | Dialog::About) => self.close_dialog(window, cx),
             None => {}
         }
     }
@@ -1359,9 +1365,50 @@ impl Editor {
             MenuAction::AppearanceLocal(theme) => {
                 self.set_appearance_option(AppearanceMode::Local, Some(theme), window, cx)
             }
+            #[cfg(windows)]
+            MenuAction::TextDefaults => self.open_dialog(Dialog::TextDefaults, window, cx),
             MenuAction::About => self.open_dialog(Dialog::About, window, cx),
         }
         cx.notify();
+    }
+
+    #[cfg(windows)]
+    fn change_text_defaults(&mut self, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialog(window, cx);
+        self.picker_busy = true;
+        let task = cx.background_spawn(async move {
+            if crate::associations::isolated() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            crate::associations::change(remove)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.picker_busy = false;
+                    let message = match result {
+                        Err(_) if crate::associations::isolated() => Key::DefaultsIsolated,
+                        Err(_) => Key::DefaultsError,
+                        Ok(()) if remove => Key::DefaultsRemoved,
+                        Ok(()) if !crate::associations::open_defaults() => Key::DefaultsManual,
+                        Ok(()) => {
+                            this.refocus_editor(window, cx);
+                            return;
+                        }
+                    };
+                    this.open_dialog(
+                        Dialog::Message {
+                            title: i18n::text(this.language, Key::TextDefaults).to_owned(),
+                            message: i18n::text(this.language, message).to_owned(),
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+        })
+        .detach();
     }
 
     fn dispatch_editor_action(
@@ -1489,6 +1536,12 @@ impl Editor {
                     theme_item(i18n::text(l, Key::ThemeDark), ThemeSetting::Dark),
                     theme_item(i18n::text(l, Key::ThemeBlack), ThemeSetting::Black),
                     MenuRow::Separator,
+                    #[cfg(windows)]
+                    item(
+                        i18n::text(l, Key::TextDefaults),
+                        None,
+                        MenuAction::TextDefaults,
+                    ),
                     item(i18n::text(l, Key::ItemAbout), None, MenuAction::About),
                 ]
             }
@@ -2103,7 +2156,7 @@ impl Editor {
                 }
                 (title, message, None, dialog_buttons(button_list))
             }
-            Dialog::Error { title, message } => {
+            Dialog::Message { title, message } => {
                 let ok = btn("dialog-error-ok", Key::ButtonOk, ButtonKind::Primary).on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_dialog(window, cx);
@@ -2155,6 +2208,35 @@ impl Editor {
                         not_now.into_any_element(),
                         discard.into_any_element(),
                         restore.into_any_element(),
+                    ]),
+                )
+            }
+            #[cfg(windows)]
+            Dialog::TextDefaults => {
+                let cancel = btn("defaults-cancel", Key::ButtonCancel, ButtonKind::Secondary)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_dialog(window, cx)
+                    }));
+                let remove = btn(
+                    "defaults-remove",
+                    Key::DefaultsRemove,
+                    ButtonKind::Secondary,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.change_text_defaults(true, window, cx)
+                }));
+                let setup = btn("defaults-setup", Key::DefaultsSetup, ButtonKind::Primary)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.change_text_defaults(false, window, cx)
+                    }));
+                (
+                    i18n::text(l, Key::TextDefaults).to_owned(),
+                    i18n::text(l, Key::DefaultsBody).to_owned(),
+                    None,
+                    dialog_buttons(vec![
+                        cancel.into_any_element(),
+                        remove.into_any_element(),
+                        setup.into_any_element(),
                     ]),
                 )
             }
@@ -2368,12 +2450,27 @@ fn styled_button(
 
 /// Starts the rustypad desktop application.
 pub fn run() {
+    #[cfg(windows)]
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--uninstall")])
+    {
+        if crate::associations::change(true).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let startup = parse_startup_args(std::env::args_os().skip(1));
     let settings = Settings::load();
     let exe_path = std::env::current_exe().ok();
-    let look_path = look::resolve_path(
+    #[cfg(windows)]
+    let profile = std::env::var_os("LOCALAPPDATA").filter(|_| !crate::associations::isolated());
+    #[cfg(not(windows))]
+    let profile: Option<std::ffi::OsString> = None;
+    let look_path = look::startup_path(
         std::env::var_os("RUSTYFILES_LOOK").as_deref(),
         exe_path.as_deref(),
+        profile.as_deref(),
     );
     let mut watcher = LookWatcher::new(look_path);
     let initial_look = watcher.load_initial();

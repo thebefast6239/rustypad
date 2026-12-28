@@ -54,9 +54,14 @@ There is no bug bounty program.
 - `look.json` is read-only input from RustyFiles (or located two folders above
   the program); rustypad never writes it. Malformed or hostile files are ignored
   with fallback to the last valid look.
-- rustypad makes no registry, autostart, scheduled-task, service, file-association
-  or administrative changes; Windows API registry access is read-only (DWM
-  accent, OS build).
+- No autostart entries, scheduled tasks, services or elevation. Published 0.1.1
+  uses read-only registry access. In development builds, **Set up** registers
+  a `.txt` candidate under the current user only. Windows controls `UserChoice`;
+  rustypad never writes it. The launch command quotes both paths and uses `--`.
+  **Remove listing** and the single `--uninstall` argument remove matching
+  values owned by this copy. No settings, recovery records or documents are
+  deleted. Select another default before removal and unregister a standalone
+  copy before moving it. See [integration](docs/INTEGRATION.md#editor-integration-unreleased).
 - Builds are not code-signed. Download binaries only from the repository's
   GitHub Releases once published, and verify the published SHA-256 checksum.
 

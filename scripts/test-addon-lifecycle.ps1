@@ -273,6 +273,8 @@ function Write-TestManifest {
             }
         )
     }
+    # The simulated version label says nothing about a reused ZIP's capabilities.
+    if (-not $SkipPackage) { $manifest.addons[0]['uninstall'] = '--uninstall' }
     $json = $manifest | ConvertTo-Json -Depth 8
     [System.IO.File]::WriteAllText($Path, $json + "`n", (New-Object System.Text.UTF8Encoding($false)))
 }

@@ -103,6 +103,14 @@ pub enum Key {
     ItemWordWrap,
     /// About menu item.
     ItemAbout,
+    TextDefaults,
+    DefaultsBody,
+    DefaultsRemove,
+    DefaultsSetup,
+    DefaultsRemoved,
+    DefaultsError,
+    DefaultsManual,
+    DefaultsIsolated,
     /// Appearance section header.
     SettingsAppearance,
     /// Follow RustyFiles appearance option.
@@ -223,6 +231,14 @@ impl Key {
         Key::ItemSelectAll,
         Key::ItemWordWrap,
         Key::ItemAbout,
+        Key::TextDefaults,
+        Key::DefaultsBody,
+        Key::DefaultsRemove,
+        Key::DefaultsSetup,
+        Key::DefaultsRemoved,
+        Key::DefaultsError,
+        Key::DefaultsManual,
+        Key::DefaultsIsolated,
         Key::SettingsAppearance,
         Key::SettingsFollow,
         Key::SettingsLocalTheme,
@@ -314,6 +330,38 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, ItemWordWrap) => "Перенос по словам",
         (En, ItemAbout) => "About rustypad",
         (Ru, ItemAbout) => "О программе rustypad",
+        (En, TextDefaults) => ".txt files in Windows",
+        (Ru, TextDefaults) => "Файлы .txt в Windows",
+        (En, DefaultsBody) => {
+            "Set up adds rustypad to your Windows apps for .txt files. In the window that opens, select .txt and confirm rustypad as the default. To remove the listing, choose another default first."
+        }
+        (Ru, DefaultsBody) => {
+            "Кнопка «Настроить» добавит rustypad в список приложений Windows для файлов .txt. В открывшемся окне нажмите .txt и выберите rustypad по умолчанию. Перед удалением из списка выберите другой редактор."
+        }
+        (En, DefaultsSetup) => "Set up",
+        (Ru, DefaultsSetup) => "Настроить",
+        (En, DefaultsRemove) => "Remove listing",
+        (Ru, DefaultsRemove) => "Убрать из списка",
+        (En, DefaultsRemoved) => "This copy of rustypad is no longer registered for .txt files.",
+        (Ru, DefaultsRemoved) => "Эта копия rustypad больше не зарегистрирована для файлов .txt.",
+        (En, DefaultsError) => {
+            "Couldn’t update the Windows app list. Check that the installation is current and another copy isn’t already registered."
+        }
+        (Ru, DefaultsError) => {
+            "Не удалось обновить список приложений Windows. Проверьте, что запущена актуальная версия и другая копия rustypad ещё не зарегистрирована."
+        }
+        (En, DefaultsManual) => {
+            "Windows Settings didn’t open. Go to Settings → Apps → Default apps and search for rustypad."
+        }
+        (Ru, DefaultsManual) => {
+            "Не удалось открыть параметры Windows. Найдите rustypad в разделе «Приложения → Приложения по умолчанию»."
+        }
+        (En, DefaultsIsolated) => {
+            "An isolated copy cannot change the Windows app list. Open the installed copy of rustypad."
+        }
+        (Ru, DefaultsIsolated) => {
+            "Изолированная копия не меняет список приложений Windows. Откройте установленную копию rustypad."
+        }
         (En, SettingsAppearance) => "Appearance",
         (Ru, SettingsAppearance) => "Оформление",
         (En, SettingsFollow) => "Follow RustyFiles",

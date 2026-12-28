@@ -18,6 +18,8 @@
 
 pub mod app;
 pub mod assets;
+#[cfg(windows)]
+mod associations;
 pub mod cli;
 pub mod document;
 pub mod file_dialog;

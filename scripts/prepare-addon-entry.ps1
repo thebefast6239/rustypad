@@ -5,7 +5,7 @@
 # local builds and verifies release provenance, version, file names, SHA-256,
 # size, ZIP contents and icon, then updates only version, files.x64 (url,
 # sha256, size), the release-based icon link and the version tag in screenshots,
-# preserving all other entries, fields and formatting.
+# adding the uninstall argument for versions after 0.1.1 and preserving other fields.
 # Run after the public repository and release exist:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\prepare-addon-entry.ps1
 # The PR title follows docs/addons.md, for example:
@@ -19,7 +19,8 @@ param(
     [string]$UpstreamAddonsUrl = 'https://raw.githubusercontent.com/gelenmedya/rustyfiles/main/addons.json',
     # Optional local upstream addons.json for offline patch-generation tests only.
     # Release provenance checks below still always use the public GitHub release.
-    [string]$UpstreamAddonsPath = ''
+    [string]$UpstreamAddonsPath = '',
+    [switch]$LegacyRemovalReviewed
 )
 
 . "$PSScriptRoot\common.ps1"
@@ -540,7 +541,26 @@ try {
         $oldSizeToken = $raw.Substring($sizeProp.ValueStart, $sizeProp.ValueEnd - $sizeProp.ValueStart)
         if ($oldSizeToken -notmatch '^[0-9]+$') { throw 'поле files.x64.size не является целым числом JSON' }
 
-        # Update only the version-dependent value tokens in place.
+        # Published 0.1.0 and 0.1.1 do not understand --uninstall.
+        $undo = Get-JsonPropertySpan $entryProps 'uninstall'
+        if ([version]$Version -gt [version]'0.1.1') {
+            if ($null -eq $undo) {
+                if (-not $LegacyRemovalReviewed) {
+                    throw 'Review legacy removal with the maintainer first: older hosts pass new catalog arguments to old installations. See docs/INTEGRATION.md.'
+                }
+                $indent = [regex]::Match($raw.Substring(0, $versionProp.NameStart), '(?:\r?\n)?[ \t]*\z').Value
+                $tail = $entryProps[-1].ValueEnd
+                $insert = ',' + $indent + '"uninstall": "--uninstall"' + $raw.Substring($tail, $entryEnd - $tail)
+                [void]$replacements.Add([pscustomobject]@{ Start = $tail; End = $entryEnd; Text = $insert })
+                $expectedEntry | Add-Member -NotePropertyName uninstall -NotePropertyValue '--uninstall'
+            } elseif ($oldEntryObj.uninstall -cne '--uninstall') {
+                throw 'Unexpected uninstall argument in the upstream entry.'
+            }
+        } elseif ($null -ne $undo) {
+            throw 'Cannot give a legacy version an uninstall argument.'
+        }
+
+        # Update the version-dependent value tokens in place.
         $newVersionToken = ConvertTo-JsonStringToken $Version
         $oldVersionToken = $raw.Substring($versionProp.ValueStart, $versionProp.ValueEnd - $versionProp.ValueStart)
         if ($oldVersionToken -cne $newVersionToken) {

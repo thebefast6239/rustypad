@@ -555,6 +555,33 @@ pub fn resolve_path(env_look: Option<&OsStr>, exe_path: Option<&Path>) -> Option
     Some(exe_dir.parent()?.parent()?.join(LOOK_FILE_NAME))
 }
 
+/// Standalone copies can follow an installed RustyFiles too. Keep explicit
+/// launch paths and the host's own layout (including portable copies) first.
+pub(crate) fn startup_path(
+    env_look: Option<&OsStr>,
+    exe: Option<&Path>,
+    local_app_data: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let standard = resolve_path(env_look, exe);
+    if env_look.is_some_and(|path| !path.is_empty())
+        || exe
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .is_some_and(|dir| {
+                dir.file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("rustypad"))
+                    && dir.join("installed.json").is_file()
+            })
+    {
+        return standard;
+    }
+    local_app_data
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("rustyfiles-addons").join(LOOK_FILE_NAME))
+        .or(standard)
+}
+
 /// Result of one watcher poll.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LookEvent {
@@ -895,6 +922,34 @@ mod tests {
         );
         assert_eq!(resolve_path(None, None), None);
         assert_eq!(resolve_path(None, Some(Path::new("rustypad.exe"))), None);
+    }
+
+    #[test]
+    fn standalone_follows_installed_look_without_crossing_profile_boundaries() {
+        let dir = temp_dir("standalone");
+        let exe = dir.join("rustypad").join("current").join("rustypad.exe");
+        let profile = dir.join("profile");
+        let local = Some(profile.as_os_str());
+        assert_eq!(
+            startup_path(None, Some(&exe), local),
+            Some(profile.join("rustyfiles-addons").join("look.json"))
+        );
+        assert_eq!(
+            startup_path(None, Some(&exe), None),
+            Some(dir.join("look.json"))
+        );
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(dir.join("rustypad").join("installed.json"), "{}").unwrap();
+        assert_eq!(
+            startup_path(None, Some(&exe), local),
+            Some(dir.join("look.json"))
+        );
+        let custom = dir.join("custom.json");
+        assert_eq!(
+            startup_path(Some(custom.as_os_str()), Some(&exe), local),
+            Some(custom)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
