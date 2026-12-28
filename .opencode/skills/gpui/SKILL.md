@@ -116,11 +116,12 @@ cargo build --release --locked
 - Single window/document; 0.1.0 is listed in RustyFiles (experimental, PR
   #7018 merged 2026-12-27; 24th of 25 entries at `fc23e843`/`b7be8850`,
   `docs/addons.md` and `addons.json` unchanged in the 2026-12-28 audit).
-  **0.1.1 — Fixes and integration** is the current repository version, a
-  release candidate committed locally on `main` (base commit `50229b4` plus
-  local 0.1.1 review/release commits; local `main` ahead of `origin/main` =
-  `31ceda6` by the post-0.1.0 local commits; nothing pushed/tagged/released/
-  catalogued): RustyFiles-style COM file dialogs
+  **0.1.1 — Fixes and integration** is released (tag `v0.1.1` = `2f5f727` on
+  `main`; public CI run `52206337057` success; release run `52209788540` both
+  jobs success; release id `500278352`, published 2026-12-28, 4 assets by
+  `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`; the
+  catalog still lists 0.1.0 until the 0.1.1 catalog PR merges — not submitted
+  yet): RustyFiles-style COM file dialogs
   (`IFileOpenDialog`/`IFileSaveDialog`, `FileDialogError` localized modal error
   on failure, Cancel = `Ok(None)`, optional RustyFiles picker via its per-user
   hook when enabled, standard Windows dialog otherwise; **no environment
@@ -132,10 +133,12 @@ cargo build --release --locked
   strings/pure retarget logic are tested while the app branch is code-inspected
   only and the race is not automated; `resolve_target` captures `logical_path`
   in the same pass so both fingerprint fields come from one resolution);
-  locally tested (`cargo test` reports 138 passed; 127 tests actually executed
-  = 81 unit + 24 `file_io` + 16 `recovery` + 6 `startup`; 11 file-symlink test
-  bodies skipped on the non-admin machine and not counted as verified).
-  Independent review: round 1 on base `50229b4` **APPROVE WITH FIXES** (no
+  locally tested (`cargo test --locked` reports 138 passed = 81 unit + 35
+  `file_io` + 16 `recovery` + 6 `startup`; 127 tests actually executed locally;
+  11 file-symlink test bodies skip locally and are not counted as verified
+  locally — the fail-closed helper plus passing CI `52206337057` and release
+  build job `161450786533` mean they ran in CI, inferred because raw CI logs
+  require GitHub sign-in). Independent review: round 1 on base `50229b4` **APPROVE WITH FIXES** (no
   BLOCKER/HIGH), round 2 on the full candidate **APPROVE WITH FIXES** (no
   BLOCKER/HIGH; documentation/wording findings plus optional LOW fingerprint
   hardening); all findings addressed and final delta re-review confirmed before

@@ -16,25 +16,31 @@ publication questions. Read `docs/RELEASE.md`, `docs/PROJECT_STATUS.md`,
 - **Local Add-on Ready (Stage A)** — local implementation, isolated stand
   checks, local package, tests, docs. rustypad 0.1.0 passed (including the
   pre-release hardening, verified locally). **0.1.1 — Fixes and integration**
-  (current repository version 0.1.1, release candidate committed locally on
-  `main`: base commit `50229b4` plus local 0.1.1 review/release commits; local
-  `main` ahead of `origin/main` = `31ceda6` by the post-0.1.0 local commits;
-  nothing pushed/tagged/released/catalogued) passed local Stage A evidence:
-  full `check.bat` passed; `cargo test` reports **138 passed**, **127 tests
-  actually executed** = 81 unit + 24 `file_io` + 16 `recovery` + 6 `startup`;
-  **11 file-symlink test bodies skipped locally** (non-admin, error 1314; not
-  counted as verified; must run on CI or a symlink-capable machine),
-  `test-recovery-e2e.bat` 8/8, `package.bat` local build
-  (`dist\rustypad-0.1.1-x64.zip`, 6,579,007 bytes, SHA-256
-  `07595d81...f7f9967`, local-only), `addon-check.bat` Stage A PASS (B/C
-  `[----]`), live dialog matrix, isolated stand local update simulation,
-  rewritten `prepare-addon-entry.ps1` offline-tested 93/0 (7 scenarios, PS 5.1
-  + 7.7.1). Independent review: round 1 on base `50229b4` **APPROVE WITH
-  FIXES** (no BLOCKER/HIGH; MEDIUM retarget-to-missing-target bug, MEDIUM
-  stale 0.1.0/0.2.0 version/docs, LOW/NIT items); round 2 on the full candidate
-  **APPROVE WITH FIXES** (no BLOCKER/HIGH; documentation/wording findings plus
-  optional LOW fingerprint hardening); all findings addressed and final delta
-  re-review confirmed before the local commit; no broader approval is claimed.
+  (released 2026-12-28 as tag `v0.1.1` = `2f5f727`; base commit `50229b4`
+  plus 0.1.1 review/release commits) passed Stage A: full `check.bat` passed;
+  `cargo test --locked` reports **138 passed** = 81 unit + 35 `file_io` + 16
+  `recovery` + 6 `startup`, with **11 file-symlink test bodies skipped
+  locally** (`--nocapture` prints 11 `SKIP ... Windows error 1314` lines; not
+  counted as verified locally), so **127 tests actually executed** = 81 unit +
+  24 `file_io` + 16 `recovery` + 6 `startup`; the helper fails closed under
+  `CI`/`GITHUB_ACTIONS`, and public CI (`52206337057`) and release `build`
+  (`161450786533`) passed `cargo test --locked`, so the 11 ran there (inferred;
+  raw CI logs require GitHub sign-in); `test-recovery-e2e.bat` 8/8;
+  `package.bat` local build re-ran PASS after the README/screenshot refresh
+  (`dist\rustypad-0.1.1-x64.zip`, 6,579,126 bytes, SHA-256
+  `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,
+  `origin: local-build`, built 2026-12-28T03:17:25Z, local-only; earlier
+  6,579,007-byte `07595d81...f7f9967` build is historical); `addon-check.bat`
+  Stage A PASS (B/C `[----]` locally because public release metadata is not
+  copied into `dist\`), live dialog matrix, isolated local-fixture stand
+  update simulation, `prepare-addon-entry.ps1` offline mock test 93/0 (7
+  scenarios, PS 5.1 + 7.7.1) before the real-run fix. Independent review:
+  round 1 on base `50229b4` **APPROVE WITH FIXES** (no BLOCKER/HIGH; MEDIUM
+  retarget-to-missing-target bug, MEDIUM stale 0.1.0/0.2.0 version/docs,
+  LOW/NIT items); round 2 on the full candidate **APPROVE WITH FIXES** (no
+  BLOCKER/HIGH; documentation/wording findings plus optional LOW fingerprint
+  hardening); all findings addressed and final delta re-review confirmed before
+  the local commit; no broader approval is claimed.
 - **Release Ready (Stage B)** — public GitHub repository exists, real GitHub
   Actions CI passed, the two-job `release.yml` ran on a `vX.Y.Z` tag and
   attached the CI-built official ZIP/metadata to that tag's release as
@@ -44,8 +50,19 @@ publication questions. Read `docs/RELEASE.md`, `docs/PROJECT_STATUS.md`,
   `52125424062` both jobs success, release `v0.1.0` published with 4 assets
   (ZIP 6,528,740 bytes, SHA-256
   `d1d6b8dc28574082d88cecdad8d28852695efd3dbfabc86da5bcf45d143880bd`).
-  **0.1.1 is NOT Stage B yet:** local `main` is ahead of `origin/main`
-  (`31ceda6`) by the post-0.1.0 local commits; no push/tag/release.
+  **Done for 0.1.1 (2026-12-28):** tag `v0.1.1` =
+  `2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main` =
+  `origin/main` = tag); public CI run `52206337057` (push `main`, attempt 1)
+  success; release workflow run `52209788540` (tag `v0.1.1`, attempt 1) both
+  jobs success; release `v0.1.1` (id `500278352`, name "rustypad 0.1.1",
+  published 2026-12-28T02:55:24Z, author `github-actions[bot]`) with 4 assets
+  uploaded by `github-actions[bot]`: ZIP 6,575,782 bytes SHA-256
+  `dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e`, `.sha256`
+  89 bytes, `rustypad-256.png` 23,841 bytes, `release-metadata.json` 626 bytes
+  (`origin: github-actions`). `Cargo.lock` diff only root version line;
+  workflows unchanged; only the four vetted pinned actions used (non-blocking
+  Node.js 20 deprecation annotation for pinned checkout/cache; they succeeded,
+  not re-pinned).
 - **Submission Ready (Stage C)** — public HTTPS install/open/live look/remove
   verified, final `addons.json` entry/patch from real CI metadata, upstream
   `cargo test -p rf-app --lib addons_page --locked` passed with final entry
@@ -56,74 +73,76 @@ publication questions. Read `docs/RELEASE.md`, `docs/PROJECT_STATUS.md`,
   `f7e915ac`; only `addons.json`, +27/-0); `rustypad` 0.1.0 is listed in
   upstream `addons.json` as a community add-on marked **experimental** (24th of
   25 entries at verified `main` `b7be8850` and unchanged `addons.json` at the
-  2026-12-28 audit `fc23e843`, last `dockplay`). Maintainer commit `471d0a4c`
+  2026-12-28 audits `fc23e843`, last `dockplay`). Maintainer commit `471d0a4c`
   reformatted only whitespace (6→2 spaces) and apostrophe escaping; parsed JSON
-  identical. `docs/ADDON_SUBMISSION.md` keeps the historical 0.1.0 record and
-  the 0.1.1 update draft. Version-to-version update from a second public
-  release remains untested (local simulations only). **0.1.1 is NOT Stage C
-  yet:** rewritten `prepare-addon-entry.ps1` offline-tested only; no new
-  VirusTotal link, catalog PR or catalog-test rerun. RustyFiles has no generic
-  add-on settings/editor contract; default-editor integration is not
+  identical. **In progress for 0.1.1:** entry/patch generated from the real
+  `v0.1.1` release by the fixed `prepare-addon-entry.ps1` (live run exit 0) in
+  gitignored `dist\`; owner-supplied VirusTotal link for the 0.1.1 ZIP (hash
+  matches the published ZIP; agents cannot inspect the JS results page);
+  upstream catalog tests with the updated entry **passed** (13 passed `addons_page`
+  + 1 passed `who_made_an_addon` at `fc23e843`, 2907/2919 filtered out);
+  remaining: the catalog PR (not submitted; owner-only, title `rustypad in the
+  add-on list is 0.1.1`), catalog merge (it still lists 0.1.0), public HTTPS
+  install/live look/Remove with the published 0.1.1 package, and a real public
+  0.1.0 → 0.1.1 update (untested; local simulations only). RustyFiles has no
+  generic add-on settings/editor contract; default-editor integration is not
   implemented in 0.1.1 (manual workaround only; see `docs/INTEGRATION.md`
   §3.2).
 
-## Updating the listed add-on for 0.1.1 (release candidate; not done yet)
+## Updating the listed add-on for 0.1.1 (release done; catalog PR not submitted yet)
 
-Status 2026-12-28: version 0.1.1 is set in `Cargo.toml`, `Cargo.lock` root and
-`assets/windows/rustypad.rc`; COM dialogs/optional picker, save safety and
-review fixes are committed locally on `main` (base commit `50229b4` plus local
-0.1.1 review/release commits). Full `check.bat` passed locally: `cargo test`
-reports 138 passed, **127 tests actually executed** = 81 unit + 24 `file_io` +
-16 `recovery` + 6 `startup`, **11 file-symlink bodies skipped locally** (not
-counted as verified). Independent review: round 1 **APPROVE WITH FIXES** on
-base `50229b4`; round 2 **APPROVE WITH FIXES** on the full candidate (no
-BLOCKER/HIGH; documentation/wording findings plus optional LOW fingerprint
-hardening); all findings addressed and final delta re-review confirmed before
-the local commit; no broader approval is claimed. Local `main` is ahead of
-`origin/main`; nothing pushed/tagged/released/catalogued.
-`prepare-addon-entry.ps1` is rewritten to replace the existing entry in place
-(offline-tested 93/0; real run pending the public release).
+Status 2026-12-28: version 0.1.1 is released as tag `v0.1.1` = `2f5f727` on
+`main`; public CI run `52206337057` success; release workflow run `52209788540`
+both jobs success; release `v0.1.1` id `500278352` published 2026-12-28 with 4
+assets by `github-actions[bot]` (ZIP 6,575,782 bytes, SHA-256
+`dafd1863...0a1c6e`). The catalog still lists 0.1.0. Done on the catalog side:
+`scripts\prepare-addon-entry.ps1` fixed during the first real run (verify temp
+dir `git init`-ed, non-zero fails, rejects `Skipped patch`; no offline harness
+in repo) and live run exit 0 against the real release generated
+`dist\addons-entry.json` (2,498 B, SHA-256 `A41A8FBE...50F3AB`),
+`dist\addons.json.new` / identical `dist\addons.json` (91,383 B, SHA-256
+`A8D7EE08B7AE152C52DD5DEB7E9B1B971521AD1B367718F773BED2E2C953A054`; 25 entries,
+`rustypad` index 23, only entry 23 differs), `dist\addons.patch` (3,457 B,
+SHA-256 `6EDC110D...894F47D`, 42 lines, two hunks), `dist\PR_TITLE.txt`
+(`rustypad in the add-on list is 0.1.1`), `dist\PR_BODY.md` (written with real
+VirusTotal link, CI run `52206337057`, release run `52209788540`, ZIP
+SHA-256/size and upstream test results); owner supplied the VirusTotal link
+<https://www.virustotal.com/gui/file/dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e>
+(hash matches the published ZIP; verdict not inspected by agents); upstream
+catalog tests passed with `dist/addons.patch` applied in
+`.agent/upstream-rustyfiles` at `fc23e843` (`addons_page --locked` 13 passed, 0
+failed, 0 ignored, 2907 filtered; `who_made_an_addon --locked` 1 passed, 0
+failed, 0 ignored, 2919 filtered; evidence
+`.agent/reports/upstream-catalog-tests-0.1.1.md` and logs). Independent
+review: round 1 **APPROVE WITH FIXES** on base `50229b4`; round 2 **APPROVE
+WITH FIXES** on the full candidate (no BLOCKER/HIGH; documentation/wording
+findings plus optional LOW fingerprint hardening); all findings addressed and
+final delta re-review confirmed before the local commit; no broader approval
+is claimed.
 
-- Owner pushes `main`; confirm CI is green on the pushed commit (the 11
-  file-symlink tests are expected to execute there, not skip; not yet
-  observed). Owner pushes tag `v0.1.1`; the tag-triggered
-  `release.yml` (unchanged) builds/publishes the new ZIP/assets as
-  `github-actions[bot]` (never upload by hand; never full-rerun after publish;
-  keep `v0.1.0` immutable). The workflow titles the release "rustypad 0.1.1".
-- **Replace** the existing `rustypad` entry in `addons.json` in place: new
-  `version`, release URL, SHA-256 and size — do not append a duplicate. Run
-  the rewritten `scripts/prepare-addon-entry.ps1` against the real release
-  (fetches the latest upstream `main`; it moves fast), inspect
-  `dist\addons-entry.json`, `dist\addons.json.new`, `dist\addons.patch`,
-  verify only the existing entry changed and `git apply --check` passes; the
-  stale 0.1.0 `dist\` artifacts must not be used.
-- Include a **new VirusTotal scan link** for the new ZIP in the PR (owner
-  uploads the published ZIP to VirusTotal; the script does not create the
-  link). Maintainer: "change the version, link, SHA-256 and size in the entry
-  and put the new VirusTotal link in the pull request"; `docs/addons.md` lines
-  36–38 require source review + CI ZIP SHA-256 + VirusTotal scan before an
-  update.
-- PR title per `docs/addons.md` (~line 166): **`rustypad in the add-on list is
-  0.1.1`**. Change only `addons.json` in the PR. English description draft in
-  `docs/ADDON_SUBMISSION.md`.
-- Rerun `cargo test -p rf-app --lib addons_page --locked` (+
-  `who_made_an_addon`) in a separate clone with the updated entry; verify
-  `git apply --check`/`git apply`.
-- After 0.1.1 is public, verify a **real public 0.1.0 → 0.1.1 update** in an
-  isolated stand (still untested; the 2026-12-28 stand update used the local
-  ZIP and is a local simulation).
-- Maintainer requests implemented in 0.1.1 (not yet released/catalogued):
-  symlink/junction resolution + `ReplaceFileW` permission/attribute
-  preservation with regression tests (single Windows preservation test
+- **Owner-only pending:** open the catalog PR changing only `addons.json`:
+  replace the existing `rustypad` entry with `dist\addons-entry.json` / apply
+  `dist\addons.patch` (use the full `dist\addons.json` or `git -c
+  core.autocrlf=false apply` because local Git has `core.autocrlf=true`), title
+  **`rustypad in the add-on list is 0.1.1`**, body `dist\PR_BODY.md` (or
+  `docs/ADDON_SUBMISSION.md` draft), include the new VirusTotal link. Do not
+  append a duplicate or touch other entries.
+- **After merge:** verify public HTTPS install/open/live look/remove with the
+  published 0.1.1 package and a **real public 0.1.0 → 0.1.1 update** in an
+  isolated stand (still untested; the 2026-12-28 stand update used a local ZIP
+  and is a local simulation). Complete owner manual checks.
+- Maintainer requests implemented and released in 0.1.1: symlink/junction
+  resolution + `ReplaceFileW` permission/attribute preservation with regression
+  tests (single Windows preservation test
   `windows_replace_preserves_hidden_ads_acl_and_creation_time` asserts hidden +
   system plus DACL/ADS/creation time; `resolve_target` captures `logical_path`
   in the same pass so both fingerprint fields come from one resolution; the
   Save As retarget race strings/pure retarget logic are tested, the app branch
   is code-inspected only and the race itself is not automated); COM
   `IFileOpenDialog`/`IFileSaveDialog` dialogs with optional RustyFiles picker.
-  Known gaps: 11 file-symlink test bodies not executed locally (need
-  CI/symlink-capable run); EFS/owner/SACL not claimed; no Settings/editor
-  integration.
+  Known gaps: 11 file-symlink test bodies not executed locally (ran in CI per
+  the fail-closed helper; inferred because raw CI logs require GitHub sign-in);
+  EFS/owner/SACL not claimed; no Settings/editor integration.
 
 Never use a local build hash/size or simulation as official CI provenance.
 
@@ -231,8 +250,29 @@ Never use a local build hash/size or simulation as official CI provenance.
   `addons.json`: **93 PASS / 0 FAIL across 7 scenarios** under PS 5.1 and
   7.7.1 (valid update; missing fails; duplicate fails; extra
   fields/locale/arm64 preserved; already up to date fails; malformed JSON
-  fails; temp artifacts cleaned). **Real 0.1.1 network run not done** (release
-  not published). The stale 0.1.0 `dist\` artifacts must not be reused.
+  fails; temp artifacts cleaned). **Real 0.1.1 run (2026-12-28):** the first
+  real run failed on a verification-dir bug (`git apply` inside the project
+  worktree silently skipped the patch); fixed (`+26/-4`: temporary verify dir
+  runs `git init --quiet`, non-zero exit fails, `Skipped patch` rejected; no
+  offline test harness in repo). The live run against the public `v0.1.1`
+  release then exited 0 and generated UTF-8 no-BOM/LF gitignored artifacts:
+  `dist\addons-entry.json` 2,498 B (SHA-256
+  `A41A8FBE459C2D5111C1758A49A593F5237AF3ECC7D96DB212D94A722C50F3AB`),
+  `dist\addons.json.new` / identical `dist\addons.json` 91,383 B (SHA-256
+  `A8D7EE08B7AE152C52DD5DEB7E9B1B971521AD1B367718F773BED2E2C953A054`; 25
+  entries, `rustypad` index 23, only entry 23 differs), `dist\addons.patch`
+  3,457 B (SHA-256
+  `6EDC110DFA40E7BE6B7A3C2FEADE390D8CA04104007D7564D50FFC800894F47D`; 42 lines,
+  two hunks; applies cleanly outside a Git repo with `-c core.autocrlf=false`
+  and reproduces `addons.json.new` byte-identically; local Git has
+  `core.autocrlf=true`), `dist\PR_TITLE.txt` (`rustypad in the add-on list is
+  0.1.1`) and `dist\PR_BODY.md` (actual VirusTotal link, CI run `52206337057`,
+  release run `52209788540`, ZIP SHA-256/size and upstream catalog test
+  results). Updated entry: version `0.1.1`, x64 URL
+  `https://github.com/thebefast6239/rustypad/releases/download/v0.1.1/rustypad-0.1.1-x64.zip`,
+  SHA-256 `dafd1863...0a1c6e`, size `6575782`, icon
+  `.../releases/download/v0.1.1/rustypad-256.png`, 4 raw `v0.1.1` screenshots;
+  `summary`/`description`/`usage` preserved. Catalog PR not submitted yet.
   Historical 0.1.0 run: plain invocation exit 0 against `v0.1.0` produced
   `dist\addons-entry.json` 2,699 B (SHA-256
   `f13bddbcd1a7f473571539ddb33a8fff1da22211994b07f89765ae621a183e1f`),
@@ -263,15 +303,22 @@ Never use a local build hash/size or simulation as official CI provenance.
   current upstream `main`).
 - Upstream catalog test: in a separate RustyFiles copy with the final entry in
   `addons.json`, run `cargo test -p rf-app --lib addons_page --locked`.
-  With the FINAL regenerated entry/artifacts at `f93bce69` and `c34d2e7c`
-  (temp shallow clones, only `addons.json` changed, 23 existing entries
-  unchanged/24 total): **13 passed, 0 failed, 0 ignored** at both (2889 filtered
+  With the FINAL 0.1.0 entry/artifacts at `f93bce69` and `c34d2e7c` (temp
+  shallow clones): **13 passed, 0 failed, 0 ignored** at both (2889 filtered
   out at `f93bce69`, compile 10m45s; 2892 at `c34d2e7c`); supplementary
-  `who_made_an_addon` 1 passed at both; only pre-existing upstream warnings.
-  Earlier at `fc08c41` with previous wording: 13/13 (2879 filtered out;
-  historical). Generic catalog/list/search/logo/locale tests; they do not assert
-  rustypad-specific URL/SHA-256/size. PR #7018 merged afterwards; rerun these
-  tests with the updated entry for the next version.
+  `who_made_an_addon` 1 passed at both; earlier at `fc08c41` 13/13 (historical).
+  **0.1.1 (2026-12-28, passed):** clone `.agent/upstream-rustyfiles` at
+  `fc23e843` with `dist/addons.patch` applied via `git -c core.autocrlf=false
+  apply` (working tree only `M addons.json`; 91,383 B, SHA-256
+  `A8D7EE08...3A054`, byte-identical to `dist/addons.json.new`):
+  `cargo test -p rf-app --lib addons_page --locked` exit 0 — **13 passed, 0
+  failed, 0 ignored** (2907 filtered out); `who_made_an_addon --locked` exit 0
+  — **1 passed, 0 failed, 0 ignored** (2919 filtered out); warnings
+  pre-existing upstream only; evidence
+  `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
+  `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`. These
+  are generic catalog/list/search/logo/locale tests; they do not assert
+  rustypad-specific URL/SHA-256/size. Catalog PR for 0.1.1 not submitted yet.
 - Verification status: locally validated (PyYAML parse of both workflows;
   structural checks; PS 5.1 + pwsh AST of all embedded run blocks; temp-dir
   metadata/bundle step with real local package + negative cases; local bundle
@@ -288,8 +335,19 @@ Never use a local build hash/size or simulation as official CI provenance.
   `52118855807`) are historical only, not provenance. Post-tag local commits on
   `main` (`0635357`, `073a5c4`, `2f50c1d`, `d674dd6`, `50229b4` and the 0.1.1
   review/release work) are not in the 0.1.0 archive; at the 0.1.0 release local
-  `main` (`2f50c1d`) was 3 commits ahead of `origin` (now ahead of
-  `origin/main` by the post-0.1.0 local commits; not pushed).
+  `main` (`2f50c1d`) was 3 commits ahead of `origin` at the 0.1.0 release
+  check; those commits were later published as part of `v0.1.1` (`2f5f727`).
+  **0.1.1 public runs 2026-12-28:** CI run `52206337057` (push `main`,
+  `2f5f727`, attempt 1) success (job `161439591345` 02:01:15–02:13:06Z; Run
+  tests 02:04:06–02:06:34Z; non-blocking Node.js 20 deprecation annotation for
+  pinned checkout/cache — they succeeded, not re-pinned); Release run
+  `52209788540` (tag `v0.1.1`, `2f5f727`, attempt 1) success (build job
+  `161450786533` 02:29:03–02:54:56Z, artifact `rustypad-release-bundle`
+  6,587,390 bytes digest
+  `sha256:10a02cf20fda015467f6503b0635176f585848af2e2f04a63db452b1279e4ec9`;
+  publish job `161460841190` 02:55:02–02:55:26Z); release `v0.1.1` id
+  `500278352` published 2026-12-28T02:55:24Z with 4 assets by
+  `github-actions[bot]` (ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`).
   Controls at `073a5c4`: fmt/clippy/tests (115 passed) exit 0; script PS 5.1 +
   pwsh 7.7.1 AST parse OK (18,472 B, UTF-8 BOM, 311 CRLF); `git diff --check`
   clean; reviewer delta review APPROVE (only stale docs facts flagged).
@@ -323,8 +381,8 @@ Never use a local build hash/size or simulation as official CI provenance.
   real-process recovery check using Win32 window messages in an isolated temp
   config; requires an interactive desktop; not in `check.bat`/CI; 8/8 passed
   locally on 2026-12-27 (twice) and again 8/8 on 2026-12-28 for the 0.1.1
-  candidate (`E2E_RECOVERY_OK`); not a substitute for manual GUI review.
-- **0.1.1 candidate isolated stand (2026-12-28, custom automation in ignored
+  0.1.1 (`E2E_RECOVERY_OK`); not a substitute for manual GUI review.
+- **0.1.1 local-fixture isolated stand (2026-12-28, custom automation in ignored
   `.agent/`, local fixture):** public 0.1.0 install via HTTPS entry, Open with
   unsaved text/snapshot; local update simulation 0.1.0 → local 0.1.1 ZIP
   (`installed.json` 0.1.1, old folder removed, `settings.json` bytes and
@@ -361,8 +419,10 @@ and owner control are also required. Never claim binaries are code-signed.
 
 - Rust 1.100.0 pinned; GPUI 0.3.0 / gpui_platform 0.3.0 / gpui-component 1.1.0
   / windows 0.62.2; `rf-glass` pinned to RustyFiles rev `d8a815d...`.
-- 0.1.1 release candidate (2026-12-28; `Cargo.toml`, `Cargo.lock` root and
-  `assets/windows/rustypad.rc` 0.1.1; third-party pins unchanged): `windows`
+- 0.1.1 release (2026-12-28; tag `v0.1.1` = `2f5f727`; `Cargo.toml`,
+  `Cargo.lock` root and `assets/windows/rustypad.rc` 0.1.1; `Cargo.lock` diff
+  from `v0.1.0` only the root version line; third-party pins unchanged):
+  `windows`
   features are `Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`,
   `Win32_Security`, `Win32_Security_Authorization` (DACL test),
   `Win32_System_Com`, `Win32_System_Registry`, `Win32_Storage_FileSystem`,
@@ -385,8 +445,12 @@ and owner control are also required. Never claim binaries are code-signed.
   entries, `rustypad` 24th index 23, last `dockplay`); latest stable `v1.3.4`,
   latest prerelease `v1.3.5-beta.3` (id 500077607, published
   2026-12-27T22:32:57Z); workspace version `1.3.5-beta.3`; `rf-gpui` pin
-  `99997d0a...` unchanged; `rf-glass` source unchanged. No add-on contract or
-  `look.json` change; no mandatory adaptation. **No generic add-on settings or
+  `99997d0a...` unchanged; `rf-glass` source unchanged. Follow-up fresh check
+  2026-12-28T03:09:52Z (`.agent/reports/upstream-audit-0.1.1-public.md`;
+  snapshots `.agent/upstream/addons.json`, `.agent/upstream/addons.md`) found
+  `main` **unchanged** (0 commits since; `docs/addons.md`/`addons.json`
+  byte-identical). No add-on contract or `look.json` change; no mandatory
+  adaptation. **No generic add-on settings or
   editor registration:** settings are hardcoded for five first-party add-ons;
   `has_settings("rustypad") == false`; default-editor integration requires
   upstream changes and is not in 0.1.1 (manual `text_editor_path` workaround;
@@ -405,15 +469,18 @@ and owner control are also required. Never claim binaries are code-signed.
   `1.3.5-nightly.20261227.ga6a400d` (isolated test copy
   `20261225.g71619f2`). Earlier 2026-12-27 checks: `fc08c41`, `b7be8850`,
   identical at 21:48–21:51 UTC.
-- Local test suite in the 0.1.1 candidate (2026-12-28): full `check.bat`
+- Local test suite for 0.1.1 (2026-12-28): full `check.bat`
   (`RUSTYPAD_NO_PAUSE=1`) passed (fmt/check/clippy/tests/debug+release
-  builds/`cargo audit` 0.23.0 exit 0 with two allowed warnings); `cargo test`
-  reports **138 passed**, **127 tests actually executed** = 81 unit + 24
-  `file_io` + 16 `recovery` + 6 `startup`, with **11 file-symlink test bodies
-  skipped locally** (non-admin, Windows error 1314; explicit `SKIP`; they fail
-  instead of skipping under `CI`/`GITHUB_ACTIONS`; not counted as verified).
-  Run them on CI or a Developer Mode/elevated machine before release (not yet
-  observed in CI). Junction retarget, hard-link and the single `ReplaceFileW`
+  builds/`cargo audit` 0.23.0 exit 0 with 0 vulnerabilities and two allowed
+  warnings `paste 1.0.15`, `ttf-parser 0.25.1`); `cargo test --locked` reports
+  **138 passed** = 81 unit + 35 `file_io` + 16 `recovery` + 6 `startup`;
+  `--nocapture` prints 11 `SKIP ... Windows error 1314` lines, so **127 tests
+  actually executed** locally = 81 unit + 24 `file_io` + 16 `recovery` + 6
+  `startup`; the **11 file-symlink bodies are not verified locally**. The
+  helper fails closed under `CI`/`GITHUB_ACTIONS`; public CI run `52206337057`
+  and release workflow run `52209788540` build job `161450786533` both passed
+  `cargo test --locked`, so they ran in CI (inferred; raw CI logs require
+  GitHub sign-in). Junction retarget, hard-link and the single `ReplaceFileW`
   preservation test (`windows_replace_preserves_hidden_ads_acl_and_creation_time`)
   passed. Independent review: round 1 on base `50229b4` **APPROVE WITH FIXES**,
   round 2 on the full candidate **APPROVE WITH FIXES** (no BLOCKER/HIGH;
@@ -422,15 +489,27 @@ and owner control are also required. Never claim binaries are code-signed.
   commit; residual risk: the 11 symlink bodies could not execute locally.
   `save_as_retargeted_message` strings and pure retarget logic are tested; the
   Save As retarget race app branch is code-inspected only and the race itself
-  is not automated. `test-recovery-e2e.bat` 8/8; local
-  package `dist\rustypad-0.1.1-x64.zip` 6,579,007 bytes, SHA-256
-  `07595d8175e88413dd02688d95125ce7c220bc694c51a028ac467ca47f7f9967`
-  (local-only, never catalog values); `addon-check.bat` Stage A PASS, B/C
-  `[----]`; rewritten `prepare-addon-entry.ps1` offline-tested 93 PASS/0 FAIL
-  (7 scenarios, PS 5.1 + 7.7.1), real run pending release.
-- Pending release/catalog steps: owner push of `main`, CI green, tag
-  `v0.1.1` (owner), verify GitHub Actions release (4 assets by
-  `github-actions[bot]`, title "rustypad 0.1.1", metadata hash/size), new
-  VirusTotal link, real `prepare-addon-entry.ps1` run (replace existing entry),
-  catalog tests rerun, PR titled `rustypad in the add-on list is 0.1.1`,
-  real public 0.1.0 → 0.1.1 update verification, owner manual checklist.
+  is not automated. `test-recovery-e2e.bat` 8/8; local package
+  `dist\rustypad-0.1.1-x64.zip` re-ran PASS after the README/screenshot refresh:
+  6,579,126 bytes, SHA-256
+  `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`
+  (`origin: local-build`, `built_at` 2026-12-28T03:17:25Z; local-only, never
+  catalog values; earlier 6,579,007-byte `07595d81...f7f9967` build is
+  historical); `addon-check.bat` exit 0: Stage A PASS, B/C `[----]` locally
+  (public release metadata not copied into `dist\`; 0.1.1 entry/patch present).
+- **Done for 0.1.1:** `main` pushed; CI run `52206337057` success; tag `v0.1.1`
+  pushed; release workflow run `52209788540` both jobs success; release
+  `v0.1.1` (id `500278352`, name "rustypad 0.1.1", published
+  2026-12-28T02:55:24Z) with 4 assets by `github-actions[bot]`, ZIP 6,575,782
+  bytes SHA-256 `dafd1863...0a1c6e`; owner-supplied VirusTotal link
+  <https://www.virustotal.com/gui/file/dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e>
+  (hash matches; verdict not inspected by agents); `prepare-addon-entry.ps1`
+  fixed during the real run and live run exit 0; upstream catalog tests with
+  the updated entry passed (13/13 `addons_page`, 1/1 `who_made_an_addon`;
+  `.agent/reports/upstream-catalog-tests-0.1.1.md`).
+- Remaining 0.1.1 catalog/post-release steps: owner opens the catalog PR titled
+  `rustypad in the add-on list is 0.1.1` with `dist\addons.json` /
+  `dist\addons.patch` / `dist\PR_BODY.md` (not submitted; catalog still lists
+  0.1.0); after merge, verify public HTTPS 0.1.1 install/Open/live look/Remove
+  and a real public 0.1.0 → 0.1.1 update in an isolated stand; owner manual
+  checklist.

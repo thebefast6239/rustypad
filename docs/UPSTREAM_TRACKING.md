@@ -10,7 +10,15 @@ research lives in `docs/INTEGRATION.md`; compliance status in
 
 - **Checked on:** 2026-12-28 (fresh audit by `upstream-guardian` for rustypad
   v0.1.1; full details condensed in ignored
-  `.agent/reports/upstream-audit-0.1.1.md`).
+  `.agent/reports/upstream-audit-0.1.1.md`). A follow-up fresh check at
+  **2026-12-28T03:09:52Z** (after the public `v0.1.1` release, report
+  `.agent/reports/upstream-audit-0.1.1-public.md`, snapshot files
+  `.agent/upstream/addons.json`, `.agent/upstream/addons.md`) found `main`
+  **unchanged** at `fc23e843...` (0 commits since the earlier audit); latest
+  stable `v1.3.4`, latest prerelease `v1.3.5-beta.3`; `docs/addons.md` and
+  `addons.json` byte-identical (25 entries, rustypad 24th index 23, last
+  `dockplay`); no add-on contract or `look.json` change and no mandatory
+  adaptation for 0.1.1.
 - **Repository:** <https://github.com/gelenmedya/rustyfiles> (`main`).
 - **Verified `main`:** `fc23e84318373ce685a0fcde589f24454ef63ece`
   (2026-12-27T22:10:11Z, "rustyfiles 1.3.5-beta.3"). Previous baseline
@@ -73,11 +81,22 @@ research lives in `docs/INTEGRATION.md`; compliance status in
   - Next catalog update: change **version, URL, SHA-256 and size in the
     existing entry** and put the **new VirusTotal link** in the pull request.
     New community add-ons are marked experimental.
-- 0.1.1 status of these requests: COM dialogs + picker were implemented and
-  save safety (`resolve_target`/`ReplaceFileW` with tests) was implemented in
-  the release candidate; **release, catalog update, new VirusTotal link and
-  real public update are not done yet**. Local package values are never
-  catalog values.
+- 0.1.1 status of these requests: COM dialogs + picker and save safety
+  (`resolve_target`/`ReplaceFileW` with tests) were implemented and **released
+  in 0.1.1** (tag `v0.1.1` = `2f5f727`, public release 2026-12-28; ZIP
+  6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`). The updated `rustypad` entry
+  and minimal patch were generated from the real release by the fixed
+  `scripts/prepare-addon-entry.ps1` (live run exit 0), the owner supplied a new
+  VirusTotal link for the 0.1.1 ZIP (hash path matches the published ZIP), and
+  upstream catalog tests with the updated entry **passed** on 2026-12-28
+  (`.agent/upstream-rustyfiles` at `fc23e843` with `dist/addons.patch` applied:
+  `addons_page` 13 passed / 0 failed / 0 ignored, 2907 filtered out;
+  `who_made_an_addon` 1 passed / 0 failed / 0 ignored, 2919 filtered out;
+  evidence `.agent/reports/upstream-catalog-tests-0.1.1.md`). **The catalog
+  still lists 0.1.0**; the catalog PR (title `rustypad in the add-on list is
+  0.1.1`) is **not submitted yet** (owner-only action); public HTTPS 0.1.1
+  install/live look/Remove and a real public 0.1.0 → 0.1.1 update are not
+  verified yet. Local package values are never catalog values.
 
 ## Add-on settings and text-editor integration (audit 2026-12-28, source `fc23e843`)
 
@@ -176,7 +195,7 @@ research lives in `docs/INTEGRATION.md`; compliance status in
 | Area | Verified change | Impact on rustypad | Action |
 | --- | --- | --- | --- |
 | `docs/addons.md` | `52ab3c6c` (2026-12-27) adds optional `locales`; unchanged at `fc23e843` (169 lines, sha256 `6A2FBFCA…F5616517`). Rules 1–7 and entry requirements unchanged; VirusTotal lines 36–38; update = newer `version` + new files (~line 155); PR title example (~line 166) | No change required for 0.1.1; next catalog update replaces existing entry values and PR includes the new VirusTotal link | Follow `docs/addons.md` for the 0.1.1 catalog update |
-| `addons.json` | At `fc23e843` byte-identical to `b7be8850`: 25 entries, rustypad 24th (index 23), last `dockplay`; sha256 `8B121961…E944C660` | 0.1.1 must replace the existing entry, not append | `prepare-addon-entry.ps1` rewritten to replace in place (offline-tested; real release pending) |
+| `addons.json` | At `fc23e843` byte-identical to `b7be8850`: 25 entries, rustypad 24th (index 23, still lists 0.1.0), last `dockplay`; sha256 `8B121961…E944C660` | 0.1.1 must replace the existing entry, not append | `prepare-addon-entry.ps1` rewrites in place; fixed during the real run and live run exit 0 against the public `v0.1.1` release generated the updated entry/patch in `dist\`; catalog PR not submitted yet |
 | `addons.rs` / `addons_page.rs` / settings | No generic add-on settings/actions/editor contract; settings hardcoded for 5 first-party add-ons; `has_settings("rustypad") == false`; `text_editor_path` / `edit_in_text_editor` behavior unchanged | No Settings page or default-editor integration can be added from the add-on alone; manual workaround documented | Upstream enhancement needed; no unofficial hack |
 | `crates/rf-dialog`, `dialog_reg.rs`, `picker.rs` | Per-user COM hook for `IFileOpenDialog`/`IFileSaveDialog` → `rustyfiles.exe --pick`; bypass env vars; env inherited by picker | Not an add-on API; intercepts rustypad 0.1.1 COM dialogs; rustypad must not clear env vars | Keep documented as unofficial; no new dependencies |
 | `crates/rf-glass` | Source unchanged at `fc23e843`; earlier `engine.rs` +63/-7 since `11c2033` (Windows 10/Dock internals, no public API change) | None; pin stays `d8a815d` | Do not bump blindly |
@@ -201,10 +220,11 @@ research lives in `docs/INTEGRATION.md`; compliance status in
   `CreateTargetForHwnd(hwnd, true)` change; see its `README.md` and
   `THIRD_PARTY_NOTICES.md`.
 - `cargo-audit` pinned **0.23.0** (CI workflows, scripts).
-- `cargo audit` (2026-12-28, 0.1.1 candidate): exit 0, no known vulnerabilities;
-  two allowed unmaintained transitive warnings with no fixed upgrades:
+- `cargo audit` (2026-12-28, 0.1.1 release): exit 0, 0 vulnerabilities; two
+  allowed unmaintained transitive warnings with no fixed upgrades:
   `paste 1.0.15` (RUSTSEC-2024-0436) and `ttf-parser 0.25.1`
-  (RUSTSEC-2026-0192).
+  (RUSTSEC-2026-0192). The 0.1.0 → 0.1.1 `Cargo.lock` diff is only the root
+  `rustypad` version line.
 
 ## Known compatibility notes and limitations
 
@@ -214,46 +234,71 @@ research lives in `docs/INTEGRATION.md`; compliance status in
   tested copy and pinned dependency.
 - rustypad `v0.1.0` is published from the clean-history public repository and
   listed in upstream `addons.json` as experimental (PR #7018 merged
-  2026-12-27T21:05:44Z; 24th of 25 entries at `fc23e843`, last `dockplay`).
-  0.1.1 is a release candidate committed locally on `main` (base commit
-  `50229b4` plus local 0.1.1 review/release commits); local `main` is ahead of
-  `origin/main` (`31ceda6`) by the post-0.1.0 local commits. Nothing is
-  pushed/tagged/published/catalogued; no updated catalog entry and no 0.1.1
-  VirusTotal link yet. Independent review: round 1 on base `50229b4` **APPROVE
-  WITH FIXES** (no BLOCKER/HIGH), round 2 on the full candidate **APPROVE WITH
-  FIXES** (no BLOCKER/HIGH; documentation/wording findings plus optional LOW
-  fingerprint hardening); all findings addressed and final delta re-review
-  confirmed before the local commit.
-- For the 0.1.1 catalog update: replace the existing entry in place, include a
-  new VirusTotal link in the PR, title it
-  `rustypad in the add-on list is 0.1.1`, rerun `cargo test -p rf-app --lib
-  addons_page --locked` (+ `who_made_an_addon`), and verify a real public
-  0.1.0 → 0.1.1 update in an isolated stand. Repository has no code signing
-  and no ARM64 package claim.
-- 0.1.1 candidate local status: `check.bat` passed; `cargo test` reports **138
-  passed**, **127 tests actually executed** = 81 unit + 24 `file_io` + 16
-  `recovery` + 6 `startup`; **11 file-symlink test bodies skipped locally**
-  (Windows error 1314, non-admin/Developer Mode off; they fail instead of
-  skipping under `CI`/`GITHUB_ACTIONS`) and are not counted as verified; they
-  still need CI or a symlink-capable run. Junction retarget, hard-link and the
-  single `ReplaceFileW` preservation test
-  (`windows_replace_preserves_hidden_ads_acl_and_creation_time`, hidden +
-  system plus DACL/ADS/creation time) passed. `resolve_target` captures
-  `logical_path` in the same pass, so `DiskFingerprint.resolved_target` and
-  `logical_target` come from one resolution; `save_as_retargeted_message`
-  strings/pure retarget logic are tested, while the Save As retarget race app
-  branch is code-inspected only and the race itself is not automated. Local
-  package hash/size is local-only. Editor Settings integration is not
-  implemented (see above).
+  2026-12-27T21:05:44Z; 24th of 25 entries at `fc23e843`, last `dockplay`;
+  the 0.1.1 catalog update has not been merged, so the catalog still lists
+  0.1.0). `v0.1.1` is published (tag `v0.1.1` = `2f5f727` on `main`; local
+  `main` = `origin/main` = tag; public CI run `52206337057` success; release
+  workflow run `52209788540` both jobs success; release id `500278352`,
+  "rustypad 0.1.1", published 2026-12-28T02:55:24Z, 4 assets by
+  `github-actions[bot]`; ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`).
+  Independent review: round 1 on base `50229b4` **APPROVE WITH FIXES** (no
+  BLOCKER/HIGH), round 2 on the full candidate **APPROVE WITH FIXES** (no
+  BLOCKER/HIGH; documentation/wording findings plus optional LOW fingerprint
+  hardening); all findings addressed and final delta re-review confirmed before
+  the local commit.
+- For the 0.1.1 catalog update: replace the existing entry in place (done:
+  `dist\addons-entry.json`, `dist\addons.json.new`, `dist\addons.patch`,
+  `dist\addons.json` generated from the real release by the fixed script,
+  25 entries, `rustypad` index 23, only that entry differs), include the new
+  VirusTotal link in the PR
+  (<https://www.virustotal.com/gui/file/dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e>;
+  owner-supplied, hash matches the published ZIP; agents cannot inspect the JS
+  results page), title it `rustypad in the add-on list is 0.1.1`, rerun `cargo
+  test -p rf-app --lib addons_page --locked` (+ `who_made_an_addon`) — **done
+  and passed** in `.agent/upstream-rustyfiles` at `fc23e843` with
+  `dist/addons.patch` applied via `git -c core.autocrlf=false apply` (working
+  tree only `M addons.json`, 91,383 bytes, SHA-256
+  `A8D7EE08B7AE152C52DD5DEB7E9B1B971521AD1B367718F773BED2E2C953A054`,
+  byte-identical to `dist/addons.json.new`): `addons_page` **13 passed, 0
+  failed, 0 ignored** (2907 filtered out); `who_made_an_addon` **1 passed, 0
+  failed, 0 ignored** (2919 filtered out); warnings pre-existing upstream
+  only; evidence `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
+  `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log` — and
+  verify a real public 0.1.0 → 0.1.1 update in an isolated stand (not done;
+  local simulations only). The catalog PR is not submitted yet. Repository has
+  no code signing and no ARM64 package claim.
+- 0.1.1 verification status: local `check.bat` passed; `cargo test --locked`
+  reports **138 passed** = 81 unit + 35 `file_io` + 16 `recovery` + 6
+  `startup`; `--nocapture` prints **11 `SKIP ... Windows error 1314`** lines,
+  so **127 tests actually executed** locally (81 unit + 24 `file_io` + 16
+  `recovery` + 6 `startup`); the **11 file-symlink test bodies** are not
+  verified locally. The helper fails closed under `CI`/`GITHUB_ACTIONS`, and
+  the public CI and release `build` jobs passed `cargo test --locked`, so they
+  did not skip there (inferred from the passing jobs; raw CI logs require
+  GitHub sign-in). Junction retarget, hard-link and the single `ReplaceFileW`
+  preservation test (`windows_replace_preserves_hidden_ads_acl_and_creation_time`,
+  hidden + system plus DACL/ADS/creation time) passed. `resolve_target`
+  captures `logical_path` in the same pass, so
+  `DiskFingerprint.resolved_target` and `logical_target` come from one
+  resolution; `save_as_retargeted_message` strings/pure retarget logic are
+  tested, while the Save As retarget race app branch is code-inspected only and
+  the race itself is not automated. Local package `dist\rustypad-0.1.1-x64.zip`
+  (6,579,126 bytes, SHA-256
+  `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,
+  `origin: local-build`) is local-only, never catalog values. Editor Settings
+  integration is not implemented (see above).
 - Windows DPI 125/150%, physical Cyrillic/IME, full appearance-control
   click-through, forced GPU failure/old Windows fallback, full interactive
   `test-addon-lifecycle.bat` and ARM64 remain manual/unverified.
 
 ## Sources checked
 
-2026-12-28 fresh audit (`upstream-guardian`; a temporary clone of
-`gelenmedya/rustyfiles` in the system temp folder, full report in ignored
-`.agent/reports/upstream-audit-0.1.1.md`):
+2026-12-28 fresh audit and its 2026-12-28T03:09:52Z public-release follow-up
+(`upstream-guardian`; a temporary clone of `gelenmedya/rustyfiles` in the
+system temp folder, reports in ignored
+`.agent/reports/upstream-audit-0.1.1.md` and
+`.agent/reports/upstream-audit-0.1.1-public.md`; snapshots
+`.agent/upstream/addons.json`, `.agent/upstream/addons.md`):
 
 - GitHub API commits/releases/compare for `gelenmedya/rustyfiles` (`main`
   `fc23e843`, 15 commits since `b7be8850`, zero net `.rs`; releases `v1.3.4`,
@@ -275,9 +320,13 @@ research lives in `docs/INTEGRATION.md`; compliance status in
   21:48–21:51 UTC (identical); picker source re-check and RustyNotes
   `nilcasane/rustynotes` `73d54b10…` environment-clearing behavior.
 - Local repository: `Cargo.toml`/`Cargo.lock`, `src/`, `tests/`,
-  `scripts/prepare-addon-entry.ps1` (rewritten), local package manifest,
-  `vendor/gpui_renderer_d3d11/`, local cargo git checkout of `rf-glass` at
-  `d8a815d`.
+  `scripts/prepare-addon-entry.ps1` (rewritten; fixed during the real run),
+  local package manifest, `vendor/gpui_renderer_d3d11/`, local cargo git
+  checkout of `rf-glass` at `d8a815d`.
+- Catalog tests with the 0.1.1 entry (2026-12-28): `.agent/upstream-rustyfiles`
+  clone at `fc23e843` + `dist/addons.patch`; evidence
+  `.agent/reports/upstream-catalog-tests-0.1.1.md`, logs
+  `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`.
 
 ## Update procedure
 

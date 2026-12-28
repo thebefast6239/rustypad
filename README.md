@@ -19,26 +19,26 @@ A small, native plain-text editor for Windows, built in Rust with GPUI as an ind
 [What's new](#whats-new) · [Install](#install) · [Features](#features) · [Appearance](#appearance) · [Safe files](#safe-files) · [rustyfiles](#rustyfiles-integration) · [Build](#build-from-source) · [Tests](#tests-and-verification) · [Limitations](#limitations) · [Docs](#documentation)
 
 <a href="docs/screenshots/rustypad-and-rustyfiles.png"><img src="docs/screenshots/rustypad-and-rustyfiles.png" alt="rustyfiles and rustypad side by side with the same dark HyperGlass look" width="900"></a><br>
-<sub>rustyfiles and rustypad side by side, sharing the same dark HyperGlass look. <i>0.1.1 candidate, Windows 11.</i></sub>
+<sub>rustyfiles and rustypad side by side, sharing the same dark HyperGlass look. <i>0.1.1, Windows 11.</i></sub>
 
 </div>
 
 > [!NOTE]
-> rustypad is an independent MIT project. It is not a rustyfiles fork and is not affiliated with or endorsed by the rustyfiles author. It is listed in the rustyfiles add-on catalog as a community add-on marked **experimental** (0.1.0; every new community add-on starts experimental). The binaries are not code-signed. Every screenshot shows made-up sample text (a multilingual "Hello, World!", emoji-prefixed code snippets and original ASCII cats); captions name the version it was taken from, and the add-on card in the hero is a local preview entry.
+> rustypad is an independent MIT project. It is not a rustyfiles fork and is not affiliated with or endorsed by the rustyfiles author. It is listed in the rustyfiles add-on catalog as a community add-on marked **experimental** (the catalog still lists 0.1.0 until the 0.1.1 catalog update is merged; every new community add-on starts experimental). The binaries are not code-signed. Every screenshot shows made-up sample text (a multilingual "Hello, World!", emoji-prefixed code snippets and original ASCII cats); captions name the version it was taken from, and the add-on card in the hero is a local preview entry.
 
 > [!WARNING]
-> **Current status: 0.1.1 release candidate, not published yet.** The repository version is **0.1.1 — Fixes and integration**, committed locally on `main` on top of public release 0.1.0; nothing is pushed, tagged, published or in the catalog yet. Public release [`v0.1.0`](https://github.com/thebefast6239/rustypad/releases/tag/v0.1.0) remains the latest published build. See [What's new](#whats-new) and [Tests and verification](#tests-and-verification).
+> **Current status: 0.1.1 released.** Public release [`v0.1.1`](https://github.com/thebefast6239/rustypad/releases/tag/v0.1.1) was published on 2026-12-28 by GitHub Actions from tag `v0.1.1` (commit `2f5f727`); the official package is `rustypad-0.1.1-x64.zip` (6,575,782 bytes, SHA-256 `dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e`). The rustyfiles add-on catalog still lists 0.1.0 until the 0.1.1 catalog update is merged. See [What's new](#whats-new) and [Tests and verification](#tests-and-verification).
 
 ## What's new
 
 | Version | |
 |---|---|
-| **0.1.1** *(candidate)* | Modern COM file dialogs and optional rustyfiles Open/Save picker; symlink/junction-safe saving with `ReplaceFileW` metadata preservation; retarget conflicts; localized link-loop and dialog errors; no environment mutation; new app icon and rustyfiles file icon in the title bar |
+| **0.1.1** *(released 2026-12-28)* | Modern COM file dialogs and optional rustyfiles Open/Save picker; symlink/junction-safe saving with `ReplaceFileW` metadata preservation; retarget conflicts; localized link-loop and dialog errors; no environment mutation; new app icon and rustyfiles file icon in the title bar |
 | **0.1.0** | First public release: native GPUI editor, rustyfiles `look.json` live following, Solid/Mica/Mica Alt/Acrylic/HyperGlass materials, English/Russian, safe UTF-8 editing and local recovery. Listed in the rustyfiles add-on catalog |
 
 ### 0.1.1 — Fixes and integration
 
-This candidate addresses the feedback from the rustyfiles maintainer after 0.1.0 and the findings of two independent review rounds:
+This release addresses the feedback from the rustyfiles maintainer after 0.1.0 and the findings of two independent review rounds:
 
 - **Safe saves through links.** Saves resolve symbolic links and directory junctions and update the target in place; the link is never replaced. Existing Windows files use `ReplaceFileW` so creation time, DACL permissions, alternate data streams, hidden and system attributes survive. New files still use a sibling temporary file and rename.
 - **Retarget protection.** If a link is retargeted to another file, a missing target, a directory or a changed junction parent between opening and saving, rustypad reports a conflict and does not write to the new target. Deleted files/links are still reported as deleted. A Save As retarget race shows an error instead of offering Reload into a foreign link.
@@ -56,8 +56,8 @@ Everything published is on the [releases page](https://github.com/thebefast6239/
 
 | How | What to do |
 |---|---|
-| **rustyfiles add-on** | Open **Settings → Add-ons**, find **rustypad** and press **Install** (catalog currently lists 0.1.0 as experimental). Press **Open** to start it |
-| **Standalone** | Download `rustypad-0.1.1-x64.zip` from the release page (after 0.1.1 is published), unpack `rustypad.exe` and run it. No installer, no administrator rights |
+| **rustyfiles add-on** | Open **Settings → Add-ons**, find **rustypad** and press **Install** (the catalog still lists 0.1.0 as experimental until the 0.1.1 catalog update is merged). Press **Open** to start it |
+| **Standalone** | Download `rustypad-0.1.1-x64.zip` from the release page, unpack `rustypad.exe` and run it. No installer, no administrator rights |
 | **Portable / test copy** | Run `test-addon.bat` to prepare an isolated rustyfiles test stand under `dist\test-addon` without touching your main rustyfiles settings |
 
 The program has no Authenticode signature yet: Windows may show "Windows protected your PC" at first start. [SECURITY.md](SECURITY.md) explains security and data handling.
@@ -87,12 +87,12 @@ rustypad reads [rustyfiles' `look.json`](docs/ARCHITECTURE.md) at startup and wa
   <img src="docs/screenshots/rustypad-light.png" alt="rustypad in light theme" width="270">
   <img src="docs/screenshots/rustypad-dark.png" alt="rustypad in dark theme" width="270">
   <img src="docs/screenshots/rustypad-black.png" alt="rustypad in Black theme" width="270"><br>
-  <sub>Light, Dark and pure Black themes with the same minimal chrome and sample document. <i>0.1.1 candidate, Windows 11.</i></sub>
+  <sub>Light, Dark and pure Black themes with the same minimal chrome and sample document. <i>0.1.1, Windows 11.</i></sub>
 </p>
 
 <p align="center">
   <img src="docs/screenshots/rustypad-glass.png" alt="rustypad with HyperGlass over a colourful background" width="640"><br>
-  <sub>HyperGlass over a colourful background, using rustyfiles' own rf-glass engine. <i>0.1.1 candidate, Windows 11.</i></sub>
+  <sub>HyperGlass over a colourful background, using rustyfiles' own rf-glass engine. <i>0.1.1, Windows 11.</i></sub>
 </p>
 
 - Following rustyfiles is the default: rustypad follows theme, accent, font, text size, language and material from `look.json`.
@@ -170,20 +170,24 @@ The crate is split into desktop modules (`document`, `file_io`, `file_dialog`, `
 
 ## Tests and verification
 
-**Current local status (2026-12-28, 0.1.1 candidate):**
+**Current status (2026-12-28, 0.1.1 released):**
 
 | Check | Result |
 |---|---|
-| `check.bat` | **PASS** - fmt `--check`, check, clippy `-D warnings`, tests, debug + release builds, `cargo audit` 0.23.0 exit 0 (2 allowed unmaintained-crate warnings `paste`, `ttf-parser`; no known vulnerabilities) |
-| `cargo test --locked` | **138 reported passed; 127 tests actually executed** (81 unit + 24 `file_io` + 16 `recovery` + 6 `startup`). **11 file-symlink test bodies skipped locally** (non-admin, Windows error 1314) - not counted as verified; the helper fails instead of skipping under `CI`/`GITHUB_ACTIONS` |
+| Public CI run [`52206337057`](https://github.com/thebefast6239/rustypad/actions/runs/52206337057) | **success** on `main` at `2f5f727` (job "Format, lint, test, build, audit (Windows x64)"); `cargo test --locked`, audit, builds all passed. Non-blocking annotation: Node.js 20 deprecation warning for the pinned actions (they still succeeded; not re-pinned) |
+| Release run [`52209788540`](https://github.com/thebefast6239/rustypad/actions/runs/52209788540) | **success** on tag `v0.1.1` (`2f5f727`): read-only `build` job and write-only `publish` job both green; release [`v0.1.1`](https://github.com/thebefast6239/rustypad/releases/tag/v0.1.1) published 2026-12-28T02:55:24Z by `github-actions[bot]` with exactly 4 assets all uploaded by `github-actions[bot]` |
+| Official `rustypad-0.1.1-x64.zip` | **6,575,782 bytes**, SHA-256 `dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e` (from `release-metadata.json`; `.sha256`, `rustypad-256.png` and `release-metadata.json` are the other 3 release assets) |
+| `check.bat` (local) | **PASS** - fmt `--check`, check, clippy `-D warnings`, tests, debug + release builds, `cargo audit` 0.23.0 exit 0 (2 allowed unmaintained-crate warnings `paste`, `ttf-parser`; no known vulnerabilities) |
+| `cargo test --locked` (local) | **138 reported passed; 127 tests actually executed** (81 unit + 24 `file_io` + 16 `recovery` + 6 `startup`). **11 file-symlink test bodies skipped locally** (non-admin, Windows error 1314) - not counted as verified locally; the helper fails instead of skipping under `CI`/`GITHUB_ACTIONS`, so the green CI and release-build test jobs mean they ran there (inferred from the passing jobs; raw CI logs require GitHub sign-in) |
 | `test-recovery-e2e.bat` | **8/8**, `E2E_RECOVERY_OK` |
-| `package.bat` | Local build PASS (`origin: local-build`, never catalog provenance) |
-| `addon-check.bat` | Stage A PASS; Stages B/C pending a real public 0.1.1 release and generated artifacts |
+| `package.bat` | Local build PASS (`origin: local-build`; local-only hash/size are never catalog values) |
+| `addon-check.bat` | Stage A PASS; Stages B/C show `[----]` locally because the public release metadata is not copied into `dist\` (the 0.1.1 catalog entry/patch generated from the real release are in `dist\`) |
+| Catalog update prep | `prepare-addon-entry.ps1` fixed during the real run and run against the real `v0.1.1` release (exit 0) generates the updated `rustypad` entry and minimal patch; upstream catalog tests with the updated entry passed (13/13 `addons_page`, 1/1 `who_made_an_addon`); catalog PR not submitted yet (the catalog still lists 0.1.0) |
 | Independent review | Round 1 on `50229b4`: APPROVE WITH FIXES (MEDIUM retarget bug + stale version/docs); round 2 on full candidate: APPROVE WITH FIXES (no BLOCKER/HIGH; documentation findings + fingerprint hardening); findings fixed; delta re-review confirmed |
 
 **Live checks on 2026-12-28** (isolated configs; evidence in `.agent/reports/`, not tracked): rustyfiles picker with hook enabled (Open EN/RU, Save As, overwrite prompt, opening an existing file, Cancel and focus restoration, Unicode + spaces, recovery during an open dialog, isolated env opens picker-only process in the isolated profile); standard modern Windows dialog with the hook disabled; recovered text after kill; isolated rustyfiles stand with public 0.1.0 install, local manifest simulation to local 0.1.1 (settings/recovery preserved, old version removed), Open/restore, Remove with unsaved text, standalone recovery/save and live `look.json` theme switch.
 
-**Not yet verified:** the 11 symlink tests have not run in CI or with Developer Mode/elevated locally; real public 0.1.0 → public 0.1.1 update; live rustyfiles-unavailable fallback (source-verified DLL fallback to standard dialog); injected COM dialog failure; standard Windows dialog Unicode path; full interactive `test-addon-lifecycle.bat`; DPI 125/150%, physical Cyrillic/IME, full appearance click-through, forced GPU failure/old Windows fallback and ARM64. The local package hash/size is never a catalog value.
+**Not yet verified:** the 11 file-symlink test bodies have never been executed locally on this non-admin machine (they are skipped); the public CI and release-build test jobs passed and the helper fails closed under `CI`/`GITHUB_ACTIONS`, so they ran there, but direct CI log text is not publicly readable without GitHub sign-in. Still untested: real public 0.1.0 → public 0.1.1 update with the published 0.1.1 release (the 2026-12-28 stand update used a local build); `install/Open/live look/Remove` over HTTPS with the published 0.1.1 release; live rustyfiles-unavailable fallback (source-verified DLL fallback to standard dialog); injected COM dialog failure; standard Windows dialog Unicode path; full interactive `test-addon-lifecycle.bat`; DPI 125/150%, physical Cyrillic/IME, full appearance click-through, forced GPU failure/old Windows fallback and ARM64. The local package hash/size is never a catalog value.
 
 ## Limitations
 
@@ -212,7 +216,7 @@ The crate is split into desktop modules (`document`, `file_io`, `file_dialog`, `
 | [ROADMAP.md](docs/ROADMAP.md) | 0.1.0, 0.1.1, 0.2.0 and later plans |
 | [RELEASE.md](docs/RELEASE.md) | Release stages, CI/release workflow, catalog update procedure |
 | [ADDON_COMPLIANCE.md](docs/ADDON_COMPLIANCE.md) | Requirement-by-requirement add-on audit |
-| [ADDON_SUBMISSION.md](docs/ADDON_SUBMISSION.md) | Catalog submission record and 0.1.1 PR draft |
+| [ADDON_SUBMISSION.md](docs/ADDON_SUBMISSION.md) | Catalog submission record (0.1.0) and 0.1.1 catalog update (release facts, PR draft, pending submission) |
 | [UPSTREAM_TRACKING.md](docs/UPSTREAM_TRACKING.md) | Audited rustyfiles revisions and contract tracking |
 | [CHANGELOG.md](CHANGELOG.md) | Version history |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Dependency licenses and notices |

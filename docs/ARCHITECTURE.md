@@ -2,13 +2,16 @@
 
 This document describes how rustypad is put together and why, so a new
 developer or AI agent can continue without reading chat history. The released
-version is 0.1.0; the current repository version is **0.1.1 - Fixes and
-integration**, a release candidate committed locally on `main` (base commit
-`50229b4` plus local 0.1.1 review/release commits; local `main` ahead of
-`origin/main` = `31ceda6` by the post-0.1.0 local commits; nothing pushed,
-tagged, published or catalogued). 0.1.1 includes the COM file
-dialogs/optional RustyFiles picker and symlink-aware/`ReplaceFileW` saves
-described below. Review history: round 1 on base `50229b4` **APPROVE WITH
+version is **0.1.1 - Fixes and integration**, released 2026-12-28 as tag
+`v0.1.1` = `2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main`
+= `origin/main` = tag; base commit `50229b4` plus 0.1.1 review/release
+commits; public CI run `52206337057` success; release workflow run `52209788540`
+both jobs success; release id `500278352`, 4 assets by `github-actions[bot]`,
+ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`). The RustyFiles catalog still
+lists 0.1.0 until the 0.1.1 catalog PR merges (its entry/patch were generated
+from the real release and upstream catalog tests passed; PR not submitted
+yet). 0.1.1 includes the COM file dialogs/optional RustyFiles picker and
+symlink-aware/`ReplaceFileW` saves described below. Review history: round 1 on base `50229b4` **APPROVE WITH
 FIXES** (no BLOCKER/HIGH; MEDIUM retarget-to-missing-target bug, MEDIUM stale
 0.1.0/0.2.0 version/docs, LOW/NIT items); round 2 on the full candidate
 **APPROVE WITH FIXES** (no BLOCKER/HIGH; documentation/wording findings plus
@@ -285,7 +288,7 @@ dialog titles and filter labels are localized by the app and passed into
 
 ## File dialogs (`file_dialog.rs`)
 
-The 0.1.1 release candidate (2026-12-28) replaced the legacy 0.1.0 `comdlg32`
+0.1.1 (released 2026-12-28) replaced the legacy 0.1.0 `comdlg32`
 dialogs (`GetOpenFileNameW`/`GetSaveFileNameW`) with the COM Common Item
 Dialogs:
 
@@ -542,11 +545,13 @@ back to the real Windows dialog if `--pick` fails or times out.
   (16; real child processes, byte-identical isolation checks, handoff, stale
   temps, isolated add-on Remove/Update filesystem simulation) and
   `tests/startup.rs` (6). Current suite total on 2026-12-28: `cargo test`
-  reports **138 passed**; **127 tests actually executed** = 81 unit + 24
-  `file_io` + 16 `recovery` + 6 `startup`. **11 file-symlink test bodies skipped
-  locally** on the non-admin development machine because Developer Mode is off
-  (Windows error 1314; explicit `SKIP`; the helper panics/fails instead of
-  skipping when `CI` or `GITHUB_ACTIONS` is set so CI cannot silently pass):
+  reports **138 passed** = 81 unit + 35 `file_io` + 16 `recovery` + 6
+  `startup`; `--nocapture` prints 11 `SKIP ... Windows error 1314` lines, so
+  **127 tests actually executed** locally = 81 unit + 24 `file_io` + 16
+  `recovery` + 6 `startup`. **11 file-symlink test bodies skipped locally** on
+  the non-admin development machine because Developer Mode is off (Windows
+  error 1314; explicit `SKIP`; the helper panics/fails instead of skipping
+  when `CI` or `GITHUB_ACTIONS` is set so CI cannot silently pass):
   dangling symlink, deleted symlink, symlink loop, retarget to directory,
   read-only target, retarget to missing, retarget existing, cross-folder
   symlink, relative symlink, Save As over symlink, symlink save; they are not
@@ -562,9 +567,12 @@ back to the real Windows dialog if `--pick` fails or times out.
   symlink, read-only target behind a symlink, dangling-link policy and symlink
   loop (read and save). Junction retarget, hard-link and `ReplaceFileW`
   DACL/ADS/hidden/system/creation-time checks ran and passed locally; the 11
-  skipped symlink bodies must be confirmed on a symlink-capable machine
-  (Developer Mode or elevated) or CI (GitHub `windows-latest` is expected to
-  allow it, not yet actually run). Full `check.bat` (`RUSTYPAD_NO_PAUSE=1`)
+  skipped symlink bodies are not verified locally. They did not skip in CI:
+  public CI run `52206337057` and release build job `161450786533` both passed
+  `cargo test --locked`, and the helper fails closed under `CI`/`GITHUB_ACTIONS`
+  (inferred from the passing jobs because raw CI logs require GitHub sign-in).
+  A local symlink-capable (Developer Mode/elevated) run remains optional. Full
+  `check.bat` (`RUSTYPAD_NO_PAUSE=1`)
   passed on 2026-12-28 (fmt `--check`, check, clippy `-D warnings`, tests,
   debug + release builds, `cargo audit` 0.23.0 exit 0 with two allowed
   unmaintained-crate warnings). Independent review: round 1 on base `50229b4`
@@ -579,9 +587,13 @@ back to the real Windows dialog if `--pick` fails or times out.
   (`is_open_document_path`/`handle_save_error`) is code-inspected only, the
   actual race was not injected live, and the Save As retarget race itself is
   not automated. `test-recovery-e2e.bat` passed 8/8 (`E2E_RECOVERY_OK`); local
-  package `dist\rustypad-0.1.1-x64.zip`
-  (6,579,007 bytes, SHA-256 `07595d81…f7f9967`) is `origin: local-build` and
-  must never be used as catalog provenance.
+  package `dist\rustypad-0.1.1-x64.zip` (re-ran 2026-12-28: 6,579,126 bytes,
+  SHA-256 `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,
+  `origin: local-build`, `built_at` 2026-12-28T03:17:25Z) must never be used as
+  catalog provenance; the earlier 6,579,007-byte `07595d81...f7f9967` local
+  build is historical. Catalog tests with the updated entry passed (13/13
+  `addons_page`, 1/1 `who_made_an_addon` at `fc23e843`); catalog still lists
+  0.1.0 and the catalog PR is not submitted yet.
 - 0.1.1 file-dialog live checks (2026-12-28, isolated `RUSTYPAD_CONFIG_DIR`,
   evidence in ignored `.agent/reports/live-dialog-*`): hook ON Open EN/RU +
   Save As EN opened the RustyFiles picker in the running session with owner
@@ -598,7 +610,7 @@ back to the real Windows dialog if `--pick` fails or times out.
   live-simulated: hook available with failing helper (DLL falls back to the
   real Windows dialog); COM failure modal covered by unit tests/code
   inspection; standard Windows dialog Unicode/spaces not separately automated.
-- Isolated stand (2026-12-28; local fixture, not a public 0.1.1 release):
+- Isolated stand (2026-12-28; local fixture, not the published 0.1.1 package):
   public v0.1.0 install via HTTPS entry, Open with unsaved text/snapshot; local
   update simulation 0.1.0 → 0.1.1 using the local ZIP (installed.json 0.1.1,
   old folder removed, settings.json bytes and recovery preserved); Open 0.1.1
@@ -606,7 +618,8 @@ back to the real Windows dialog if `--pick` fails or times out.
   standalone extracted 0.1.1 restore + Unicode/space save; look.json live
   follow after update (dark 27,27,27 → light 255,255,255 within ~1.3 s without
   `RUSTYFILES_LOOK`). The full `test-addon-lifecycle.bat` was not run end to
-  end; a real public 0.1.0 → 0.1.1 update remains untested.
+  end; a real public 0.1.0 → public 0.1.1 update (and public HTTPS
+  install/live look/Remove with the published 0.1.1 package) remains untested.
 - Default-editor/Settings integration is not implemented: the RustyFiles
   add-on contract has no generic add-on settings page or editor role; the
   manual `text_editor_path` workaround/limitations and required upstream
@@ -642,14 +655,14 @@ back to the real Windows dialog if `--pick` fails or times out.
   (hook ON/OFF, RustyFiles running/not, picker file selection) which is done
   through manual/automated screen checks rather than `cargo test`.
 
-## Known limits (0.1.0 released; 0.1.1 release candidate committed locally)
+## Known limits (0.1.0 and 0.1.1 released; catalog still lists 0.1.0)
 
 - Single window/document; no tabs, find/replace, line numbers, or recent files
   (planned for 0.2.0 only; not implemented in 0.1.1).
 - UTF-8 only; 16 MiB read cap; whole document in memory. Saves are not capped
   at 16 MiB (refusing Save could block saving an open document and risk loss;
   a streaming/raised-limit feature is separate).
-- Saving (0.1.1 candidate): symbolic links and junctions are resolved and their
+- Saving (0.1.1): symbolic links and junctions are resolved and their
   target is updated; existing Windows targets use `ReplaceFileW`, whose single
   preservation test
   (`windows_replace_preserves_hidden_ads_acl_and_creation_time`) asserts
@@ -677,11 +690,14 @@ back to the real Windows dialog if `--pick` fails or times out.
   distinct files in case-sensitive folders stay distinct), treats differing
   existence as different, and uses an ASCII-case-insensitive fallback only when
   both paths are missing or cannot be canonicalized. **11 file-symlink test
-  bodies** skip locally on the non-admin machine (error 1314); junction
-  retarget, hard-link and `ReplaceFileW` metadata tests ran locally. The
+  bodies** skip locally on the non-admin machine (error 1314; never report
+  them as verified locally); junction retarget, hard-link and `ReplaceFileW`
+  metadata tests ran locally; the public CI and release build test jobs
+  passed and the helper fails closed under `CI`/`GITHUB_ACTIONS`, so they ran
+  in CI (inferred; raw CI logs require GitHub sign-in). The
   `Replace*` messages show the temp path without the `\\?\` prefix. The 0.1.0
   release itself still used rename (replaced links and lost these attributes).
-- File dialogs (0.1.1 candidate): Open/Save As use COM
+- File dialogs (0.1.1): Open/Save As use COM
   `IFileOpenDialog`/`IFileSaveDialog`. RustyFiles' own picker appears only when
   the user's per-user RustyFiles integration hook is enabled (not a documented
   add-on API); otherwise the modern Windows dialog is shown. Failures other
@@ -725,18 +741,19 @@ back to the real Windows dialog if `--pick` fails or times out.
   stale copy offered later (warning shown); a restore handoff write failure
   blocks restore until fixed (source kept); a startup cleanup failure warning
   lasts until the next start.
-- No code signing; unsigned binaries. Public release `v0.1.0` exists (built and
-  attached by GitHub Actions from tag `v0.1.0` = `31ceda6`; post-tag commits on
-  local `main` — `0635357`, `073a5c4`, `2f50c1d`, `d674dd6`, `50229b4` and the
-  local 0.1.1 review/release commits - are not in the release archive;
-  local `main` is ahead of `origin/main` (`31ceda6`) by the post-0.1.0 local
-  commits, not pushed).
+- No code signing; unsigned binaries. Public releases `v0.1.0` (tag
+  `31ceda6`, 2026-12-27) and `v0.1.1` (tag `v0.1.1` =
+  `2f5f72737cc555e216760d1d3a391a53a1496925`, 2026-12-28, id `500278352`,
+  4 assets by `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256
+  `dafd1863...0a1c6e`) exist; local `main` = `origin/main` = tag `v0.1.1`.
   `rustypad` 0.1.0 is listed in upstream `addons.json` as a community add-on
   marked `experimental`: PR
   [#7018](https://github.com/gelenmedya/rustyfiles/pull/7018) merged
   2026-12-27T21:05:44Z (merge commit `c4f5c954`; maintainer commit `471d0a4c`
   reformatted spacing/apostrophes only; 24th of 25 entries at verified `main`
-  `fc23e843`/`b7be8850`, last `dockplay`).
+  `fc23e843`/`b7be8850`, last `dockplay`). The catalog still lists 0.1.0; the
+  0.1.1 entry/patch were generated from the real release and upstream catalog
+  tests passed, but the catalog PR is not submitted yet.
 - ARM64 not built/verified; only x64 packaged.
 - HyperGlass stays `Starting` while the window is hidden, minimised, or fully
   covered (rf-glass design); it starts once visible and falls back if it fails.
@@ -747,12 +764,14 @@ back to the real Windows dialog if `--pick` fails or times out.
   (rustypad 24th). The tests are generic catalog/list/search/logo/locale checks
   and do not assert rustypad-specific URL/SHA-256/size (those come from release
   verification and `prepare-addon-entry.ps1`). For 0.1.1, replace the existing
-  entry (the rewritten script does this) and rerun these tests after the real
-  release.
+  entry (the rewritten/fixed script does this; the 0.1.1 live run exited 0 and
+  upstream catalog tests with the updated entry passed 13/13 `addons_page` and
+  1/1 `who_made_an_addon` at `fc23e843`, 2907/2919 filtered out).
 - Real version-to-version update through a second public release is untested
   (only local same-bytes simulations and the 2026-12-28 isolated stand update
-  using the local 0.1.1 ZIP exist). A real public 0.1.0 → 0.1.1 update is
-  pending after release.
+  using the local 0.1.1 ZIP exist). A real public 0.1.0 → 0.1.1 update (and
+  public HTTPS install/live look/Remove with the published 0.1.1 package) is
+  pending now that 0.1.1 is released.
 - The RustyFiles contract has no generic add-on "open this selected file" API
   and no default-editor integration; Settings → File types can pass a path,
   but stores versioned absolute paths. RustyFiles' own Open/Save picker is

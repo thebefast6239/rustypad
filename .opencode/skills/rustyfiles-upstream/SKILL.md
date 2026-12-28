@@ -84,16 +84,23 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   hand-set permissions (`ReplaceFileW` for existing files), with regression
   tests; change `version`, release link, SHA-256 and size in the existing
   entry; put the new VirusTotal link in the pull request. Both code requests
-  and the COM dialog switch are **implemented in the 0.1.1 release candidate
-  (committed locally on `main`, 2026-12-28; version 0.1.1; base commit
-  `50229b4` plus local 0.1.1 review/release commits; `cargo test` reports 138
-  passed, 127 tests actually executed, 11 file-symlink test bodies skipped
-  locally — see `docs/PROJECT_STATUS.md`)**. Independent review round 1
-  **APPROVE WITH FIXES** on base `50229b4`, round 2 **APPROVE WITH FIXES** on
-  the full candidate (no BLOCKER/HIGH; documentation/wording findings plus
-  optional LOW fingerprint hardening); all findings addressed and final delta
-  re-review confirmed before the local commit. Release/catalog update still
-  pending. Discord invite (owner-only optional; agents do not contact).
+  and the COM dialog switch are **implemented and released in 0.1.1 (tag
+  `v0.1.1` = `2f5f727` on `main`, released 2026-12-28; version 0.1.1; base
+  commit `50229b4` plus 0.1.1 review/release commits; `cargo test --locked`
+  reports 138 passed = 81 unit + 35 `file_io` + 16 `recovery` + 6 `startup`,
+  127 tests actually executed locally, 11 file-symlink test bodies skipped
+  locally but ran in CI per the fail-closed helper — see
+  `docs/PROJECT_STATUS.md`)**. Independent review round 1 **APPROVE WITH FIXES**
+  on base `50229b4`, round 2 **APPROVE WITH FIXES** on the full candidate (no
+  BLOCKER/HIGH; documentation/wording findings plus optional LOW fingerprint
+  hardening); all findings addressed and final delta re-review confirmed before
+  the local commit. Public release `v0.1.1` (id `500278352`) has 4 assets by
+  `github-actions[bot]` (ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`).
+  The updated entry/patch were generated from the real release and upstream
+  catalog tests with the updated entry passed (13/13 `addons_page`, 1/1
+  `who_made_an_addon`); the catalog still lists 0.1.0 and the catalog PR
+  (title `rustypad in the add-on list is 0.1.1`) is not submitted yet. Discord
+  invite (owner-only optional; agents do not contact).
 - **Since `fc08c41`:** contract paths unchanged: `docs/addons.md`, `addons.rs`,
   `addon_look.rs`, `rf-glass`, `rf-dialog`, `picker.rs`, `dialog_reg.rs`;
   `addons_page.rs` changes since `fc08c41` are only a 3-line hypersnip
@@ -128,12 +135,22 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   `author`; search test asserts "hyper" returns exactly
   hyperdownload/hyperdrive/hypertask/hypersnip (rustypad safe);
   `every_listed_add_on_locale…` only applies when `locales` is present (absent
-  for rustypad). Catalog tests with the FINAL regenerated rustypad entry and
+  for rustypad). Catalog tests with the FINAL regenerated 0.1.0 entry and
   patch passed 13/13 at `f93bce69` and `c34d2e7c` (2889 filtered at
   `f93bce69`, 2892 at `c34d2e7c`; `who_made_an_addon` 1 passed at both); an
   earlier wording revision also passed 13/13 at `fc08c41` (2879 filtered;
   historical). No mandatory adaptation for rustypad 0.1.0. The entry was merged
-  via PR #7018; rerun these tests with the updated entry for the next version.
+  via PR #7018. **0.1.1 catalog tests passed (2026-12-28):** in
+  `.agent/upstream-rustyfiles` at `fc23e843` with `dist/addons.patch` applied
+  via `git -c core.autocrlf=false apply` (working tree only `M addons.json`;
+  91,383 bytes, SHA-256 `A8D7EE08...3A054`, byte-identical to
+  `dist/addons.json.new`): `cargo test -p rf-app --lib addons_page --locked`
+  exit 0 — 13 passed, 0 failed, 0 ignored (2907 filtered out); `who_made_an_addon
+  --locked` exit 0 — 1 passed, 0 failed, 0 ignored (2919 filtered out);
+  warnings pre-existing upstream only; evidence
+  `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
+  `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`. Catalog
+  PR for 0.1.1 not submitted yet.
 - Upstream `Cargo.toml` pins GPUI crates from `rf-gpui` rev
   `99997d0a547bdcf5295c26cd5b29f4f0e21166e0` (unchanged); rustypad uses crates.io
   GPUI 0.3.0 + gpui-component 1.1.0 + one-line vendor renderer patch.
@@ -165,8 +182,8 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   session (isolated-stand env caveat).
 - rustypad 0.1.0 `src/file_dialog.rs` used legacy `comdlg32`
   `GetOpenFileNameW`/`GetSaveFileNameW` — not intercepted, so the standard
-  Windows dialog appeared. **Implemented in the 0.1.1 release candidate
-  (2026-12-28, base commit `50229b4` + review fixes; not released):**
+  Windows dialog appeared. **Implemented and released in 0.1.1 (2026-12-28,
+  tag `v0.1.1` = `2f5f727`; base commit `50229b4` + review fixes):**
   `src/file_dialog.rs` uses COM `IFileOpenDialog`/`IFileSaveDialog` (STA
   thread, owner HWND, localized title/filter, initial folder/name, overwrite
   prompt; `Win32_UI_Shell_Common` added, `Win32_UI_Controls_Dialogs` removed;
@@ -324,14 +341,31 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   **replace** the existing `rustypad` entry in `addons.json` in place (new
   `version`, release URL, SHA-256, size; preserve other entries/fields) — never
   append a duplicate. `scripts/prepare-addon-entry.ps1` was rewritten for this
-  (offline-tested 93 PASS/0 FAIL, 7 scenarios, PS 5.1/7.7.1; real run pending
-  the public `v0.1.1` release). The PR must include a new VirusTotal scan link
-  for the new ZIP, use PR title `rustypad in the add-on list is 0.1.1`, change
-  only `addons.json`, and rerun catalog tests. Upstream `main` moves fast;
-  always re-fetch and re-verify before relying on these facts. 0.1.1 is a
-  release candidate committed locally on `main` (local `main` ahead of
-  `origin/main` by the post-0.1.0 local commits; not pushed/tagged/released/
-  catalogued); keep `v0.1.0` immutable.
+  (offline mock 93 PASS/0 FAIL, 7 scenarios, PS 5.1/7.7.1); its first real run
+  failed on a verification-dir bug (`git apply` inside the project worktree
+  silently skipped the patch) and was fixed (`+26/-4`: `git init` verify temp
+  dir, non-zero fails, rejects `Skipped patch`; no offline harness in repo);
+  the live run against the public `v0.1.1` release exited 0 and generated
+  `dist\addons-entry.json` (2,498 B, SHA-256 `A41A8FBE...50F3AB`),
+  `dist\addons.json.new` / identical `dist\addons.json` (91,383 B, SHA-256
+  `A8D7EE08B7AE152C52DD5DEB7E9B1B971521AD1B367718F773BED2E2C953A054`; 25
+  entries, `rustypad` index 23, only that entry differs), `dist\addons.patch`
+  (3,457 B, SHA-256 `6EDC110D...894F47D`, 42 lines, two hunks),
+  `dist\PR_TITLE.txt` (`rustypad in the add-on list is 0.1.1`) and
+  `dist\PR_BODY.md`. The owner supplied the new VirusTotal link
+  <https://www.virustotal.com/gui/file/dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e>
+  (hash matches the published ZIP; verdict not inspected by agents). Upstream
+  catalog tests with the updated entry passed (13/13 `addons_page`, 1/1
+  `who_made_an_addon`). The PR must include the new VirusTotal scan link for
+  the new ZIP, use PR title `rustypad in the add-on list is 0.1.1` and change
+  only `addons.json`; it is not submitted yet. Upstream `main` moves fast;
+  always re-fetch and re-verify before relying on these facts. 0.1.1 is
+  publicly released (tag `v0.1.1` = `2f5f727` on `main`; local `main` =
+  `origin/main` = tag; public CI run `52206337057` success; release workflow
+  run `52209788540` both jobs success; release id `500278352`, published
+  2026-12-28, 4 assets by `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256
+  `dafd1863...0a1c6e`); the catalog still lists 0.1.0. Keep `v0.1.0` and
+  `v0.1.1` immutable.
 
 ## Fresh-check workflow
 

@@ -3,13 +3,16 @@
 rustypad grows in small, stable steps. Each milestone ships only after the
 previous one is tested and stable. No dates are promised. The 0.1.0 add-on was
 accepted into the RustyFiles add-on catalog on 2026-12-27 (listed as
-`experimental`). The current repository version is **0.1.1 — Fixes and
-integration**, a release candidate committed locally on `main` (base commit
-`50229b4` plus local 0.1.1 review/release commits; local `main` ahead of
-`origin/main` = `31ceda6` by the post-0.1.0 local commits; nothing pushed,
-tagged, published or catalogued): it fixes the maintainer's save-safety
-request and the dialog gap. The planned 0.2.0 "Everyday comfort" feature work
-is still future and not implemented.
+`experimental`). **0.1.1 — Fixes and integration** was released on 2026-12-28
+as tag `v0.1.1` = `2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (public
+CI run `52206337057` success; release workflow run `52209788540` both jobs
+success; release id `500278352`, 4 assets by `github-actions[bot]`, ZIP
+6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`): it fixes the maintainer's
+save-safety request and the dialog gap. The RustyFiles catalog still lists
+0.1.0 until the 0.1.1 catalog update PR is merged (entry/patch generated from
+the real release, upstream catalog tests passed; PR not submitted yet). The
+planned 0.2.0 "Everyday comfort" feature work is still future and not
+implemented.
 
 ## 0.1.0 — Foundation + Add-on Ready (released; listed as experimental)
 
@@ -58,7 +61,7 @@ Add-on Ready (this stage):
   lifecycle script, full appearance-control click-through and a real
   version-to-version update through a second public release.
 
-## 0.1.1 — Fixes and integration (release candidate committed locally, 2026-12-28; not published yet)
+## 0.1.1 — Fixes and integration (released 2026-12-28 as `v0.1.1`; catalog update pending)
 
 - **RustyFiles-style COM file dialogs — implemented.** `src/file_dialog.rs`
   uses COM `IFileOpenDialog`/`IFileSaveDialog` (STA thread, owner HWND,
@@ -93,25 +96,38 @@ Add-on Ready (this stage):
   EFS/encryption/compression/owner/SACL preservation is not claimed;
   link-swap/external-change/absent-target races and the kept temp's inherited
   ACL are documented limits. Local suite on 2026-12-28: full `check.bat`
-  passed; `cargo test` reports **138 passed** with **127 tests actually
-  executed** = 81 unit + 24 `file_io` + 16 `recovery` + 6 `startup`; **11
-  file-symlink test bodies skipped** on the non-admin development machine
-  (Windows error 1314) and are not counted as verified; they must run on CI or
-  a symlink-capable machine. Junction retarget, hard-link and the single
-  `ReplaceFileW` metadata test ran and passed. Independent review: round 1
-  **APPROVE WITH FIXES** on base `50229b4`, round 2 **APPROVE WITH FIXES** on
-  the full candidate (no BLOCKER/HIGH; documentation/wording findings plus
-  optional LOW fingerprint hardening); all findings addressed and final delta
-  re-review confirmed before the local commit.
-- **Catalog update tooling — ready, not yet run against a real release.**
+  passed; `cargo test --locked` reports **138 passed** = 81 unit + 35 `file_io`
+  + 16 `recovery` + 6 `startup`; `--nocapture` prints 11 `SKIP ... Windows
+  error 1314` lines, so **127 tests actually executed** locally = 81 unit + 24
+  `file_io` + 16 `recovery` + 6 `startup`; the **11 file-symlink test bodies**
+  are not verified locally. The helper fails closed under
+  `CI`/`GITHUB_ACTIONS`, and the public CI (`52206337057`) and release build
+  (`161450786533`) test jobs passed `cargo test --locked`, so they ran in CI
+  (inferred; raw CI logs require GitHub sign-in). Junction retarget, hard-link
+  and the single `ReplaceFileW` metadata test ran and passed locally.
+  Independent review: round 1 **APPROVE WITH FIXES** on base `50229b4`, round 2
+  **APPROVE WITH FIXES** on the full candidate (no BLOCKER/HIGH;
+  documentation/wording findings plus optional LOW fingerprint hardening); all
+  findings addressed and final delta re-review confirmed before the local
+  commit.
+- **Catalog update tooling — real run done; catalog PR pending.**
   `scripts/prepare-addon-entry.ps1` was rewritten to replace the single
   existing `rustypad` entry in `addons.json` in place (version, URL, SHA-256,
   size; preserve everything else) and produce the minimal patch; offline mock
-  tests passed 93/0 across 7 scenarios on PS 5.1 and 7.7.1. After the owner
-  publishes `v0.1.1`: run the script against the real release, upload the ZIP
-  to VirusTotal and include the new link, PR title
-  `rustypad in the add-on list is 0.1.1`, rerun upstream catalog tests, and
-  verify a real public 0.1.0 → 0.1.1 update.
+  tests passed 93/0 across 7 scenarios on PS 5.1 and 7.7.1. The first real run
+  against the public `v0.1.1` release failed on a verification-dir bug (`git
+  apply` inside the project worktree silently skipped the patch); fixed
+  (`+26/-4`: `git init` verify temp dir, rejects `Skipped patch`; no offline
+  harness in repo) and the live run exited 0, generating
+  `dist\addons-entry.json` (2,498 B), `dist\addons.json` / `addons.json.new`
+  (91,383 B, SHA-256 `A8D7EE08...3A054`; 25 entries, `rustypad` index 23, only
+  that entry differs), `dist\addons.patch` (3,457 B, SHA-256 `6EDC110D...`),
+  `dist\PR_TITLE.txt` and `dist\PR_BODY.md`. The owner supplied the new
+  VirusTotal link (hash matches the published ZIP), and upstream catalog tests
+  with the updated entry passed (13/13 `addons_page`, 1/1 `who_made_an_addon`
+  at `fc23e843`, 2907/2919 filtered out). Remaining: owner opens the catalog PR
+  (`rustypad in the add-on list is 0.1.1`, not submitted), then verify public
+  HTTPS 0.1.1 install/live look/Remove and a real public 0.1.0 → 0.1.1 update.
 - **Not implemented — RustyFiles default-editor integration.** The catalog
   contract has no generic add-on settings page or editor registration
   (`has_settings("rustypad")` is false); the existing
@@ -120,12 +136,20 @@ Add-on Ready (this stage):
   user's action; multi-select opens only the first file). A desired
   "Use rustypad as the default text editor" toggle needs upstream RustyFiles
   changes and is not part of 0.1.1. See `docs/INTEGRATION.md`.
-- **Pending for 0.1.1:** owner push of `main`; CI run on the pushed commit
-  (symlink tests should execute there; not yet observed); tag `v0.1.1`; GitHub
-  Actions release; public update verification; catalog PR with VirusTotal link;
-  owner manual checks. The local package
-  `dist\rustypad-0.1.1-x64.zip` (6,579,007 bytes, SHA-256
-  `07595d81...f7f9967`) is a local build, not catalog provenance.
+- **Done for 0.1.1:** `main` pushed; public CI run `52206337057` success (the
+  11 symlink tests ran there per the fail-closed helper; inferred because raw
+  CI logs require GitHub sign-in); tag `v0.1.1` pushed; release workflow run
+  `52209788540` both jobs success; release `v0.1.1` (id `500278352`, "rustypad
+  0.1.1", 2026-12-28) with 4 assets by `github-actions[bot]` (ZIP 6,575,782
+  bytes, SHA-256 `dafd1863...0a1c6e`); fixed catalog script live run exit 0;
+  upstream catalog tests passed; owner-supplied VirusTotal link (hash matches).
+- **Pending for 0.1.1:** catalog PR (owner-only; not submitted — the catalog
+  still lists 0.1.0); public HTTPS 0.1.1 install/live look/Remove; real public
+  0.1.0 → 0.1.1 update verification; owner manual checks. The local package
+  `dist\rustypad-0.1.1-x64.zip` (6,579,126 bytes, SHA-256
+  `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,
+  `origin: local-build`) is a local build, not catalog provenance; the earlier
+  6,579,007-byte `07595d81...f7f9967` build is historical.
 
 ## 0.2.0 — Everyday comfort (planned only; not implemented)
 

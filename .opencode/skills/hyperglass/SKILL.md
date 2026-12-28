@@ -27,11 +27,18 @@ window lifetimes, or when verifying Mica/Mica Alt/Acrylic/Solid/HyperGlass.
   Revisit only when upstream GPUI no longer needs it.
 - Upstream note (fresh audit 2026-12-28 verified `main` `fc23e843`,
   "rustyfiles 1.3.5-beta.3"; 15 commits since `b7be8850` with zero net `.rs`
-  changes; `rf-glass` source unchanged; earlier checks 2026-12-27 `b7be8850`,
+  changes; `rf-glass` source unchanged; follow-up check 2026-12-28T03:09:52Z
+  found the same `main`, 0 commits since; earlier checks 2026-12-27 `b7be8850`,
   `fc08c41`, catalog follow-up `f93bce69`/`c34d2e7c`): rustypad 0.1.0 is listed
   in the RustyFiles add-on catalog (community, experimental; PR #7018 merged
-  2026-12-27; 0.1.1 is a release candidate committed locally on `main`, not
-  pushed/tagged/published/catalogued).
+  2026-12-27; catalog still lists 0.1.0 until the 0.1.1 catalog PR merges).
+  0.1.1 is publicly released (tag `v0.1.1` = `2f5f727`; public CI run
+  `52206337057` success; release workflow run `52209788540` both jobs success;
+  release id `500278352`, 4 assets by `github-actions[bot]`, ZIP 6,575,782
+  bytes, SHA-256 `dafd1863...0a1c6e`); its updated catalog entry/patch were
+  generated from the real release and upstream catalog tests passed (13/13
+  `addons_page`, 1/1 `who_made_an_addon`), but the catalog PR is not submitted
+  yet.
   `rf-gpui` pin unchanged (`99997d0a...`). Earlier `crates/rf-glass/src/engine.rs`
   changed +63/-7 since `11c2033` (Windows 10/Dock glass internals, no public
   API change, not in our pinned rev; rustypad targets Windows 11 and falls back

@@ -26,9 +26,9 @@ data-loss risk.
 
 ## Writing (`file_io::write_text_file` is the only allowed save path)
 
-Current implementation (0.1.1 release candidate committed locally on `main`,
-2026-12-28: base commit `50229b4` plus local 0.1.1 review/release commits; the
-0.1.0 release used temp+rename only):
+Current implementation (0.1.1, released 2026-12-28 as tag `v0.1.1` =
+`2f5f727` on `main`; base commit `50229b4` plus 0.1.1 review/release commits;
+the 0.1.0 release used temp+rename only):
 
 - **Resolve first (`resolve_target`).** `std::path::absolute(logical)`, then
   canonicalize the parent folder (follows intermediate symbolic links and
@@ -242,17 +242,26 @@ Current implementation (0.1.1 release candidate committed locally on `main`,
   `src/file_io.rs`, `src/recovery.rs` and `src/i18n.rs`). **11 file-symlink
   test bodies skip on a non-admin machine without Developer Mode** (Windows
   error 1314; explicit `SKIP`; they fail instead of skipping when
-  `CI`/`GITHUB_ACTIONS` is set) — never report them as verified locally; run
-  on CI or a symlink-capable (Developer Mode/elevated) machine. Full
-  `check.bat` passed on 2026-12-28: `cargo test` reports **138 passed**;
-  **127 tests actually executed** = 81 unit + 24 `file_io` + 16 `recovery` + 6
-  `startup`; 11 file-symlink bodies skipped locally (not counted as verified).
+  `CI`/`GITHUB_ACTIONS` is set) — never report them as verified locally. Full
+  `check.bat` passed on 2026-12-28: `cargo test --locked` reports **138 passed**
+  = 81 unit + 35 `file_io` + 16 `recovery` + 6 `startup`; `--nocapture` prints
+  11 `SKIP ... Windows error 1314` lines, so **127 tests actually executed**
+  locally = 81 unit + 24 `file_io` + 16 `recovery` + 6 `startup`; the 11
+  file-symlink bodies are not verified locally. The helper fails closed under
+  `CI`/`GITHUB_ACTIONS`; the public CI run `52206337057` and release workflow
+  run `52209788540` both passed `cargo test --locked` (release `v0.1.1`, ZIP
+  6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`), so they did not skip in CI
+  (inferred from the passing jobs; raw CI logs require GitHub sign-in).
   Independent review: round 1 on base `50229b4` **APPROVE WITH FIXES** (no
   BLOCKER/HIGH), round 2 on the full candidate **APPROVE WITH FIXES** (no
   BLOCKER/HIGH; documentation/wording findings plus optional LOW fingerprint
   hardening); all findings addressed and final delta re-review confirmed before
-  the local commit. Local package hash/size is local-only, never catalog
-  values.
+  the local commit. Local package `dist\rustypad-0.1.1-x64.zip` (re-ran
+  2026-12-28: 6,579,126 bytes, SHA-256
+  `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,
+  `origin: local-build`) is local-only, never catalog values; the earlier
+  6,579,007-byte `07595d81...f7f9967` local build is historical. Catalog still
+  lists 0.1.0 until the 0.1.1 catalog PR merges (not submitted yet).
 - `test-recovery-e2e.bat` (`scripts/test-recovery-e2e.ps1`) is the automated
   real-process check (Win32 window messages, isolated temp config,
   `E2E_RECOVERY_OK`) — requires an interactive desktop, not in `check.bat`/CI,

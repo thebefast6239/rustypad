@@ -28,7 +28,7 @@ platform questions. Target: Windows 11 x64; non-UI logic kept portable.
   `CloseHandle`), `src/theme.rs` (registry accent read), vendor renderer patch.
 - `raw-window-handle` 0.6 obtains native HWND from GPUI `Window`
   (`materials::hwnd_of`, `file_dialog` owner handle).
-- Open / Save As dialogs (`src/file_dialog.rs`, 0.1.1 release candidate):
+- Open / Save As dialogs (`src/file_dialog.rs`, 0.1.1):
   COM `IFileOpenDialog`/`IFileSaveDialog` via `CoCreateInstance` on a dedicated
   STA thread (`COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE`), owner HWND,
   localized titles/filters from the app, initial folder via
@@ -120,7 +120,7 @@ platform questions. Target: Windows 11 x64; non-UI logic kept portable.
 
 - No code signing, no admin requirement, no autostart/tasks/services/registry
   writes/file associations; no network client in rustypad.
-- Saving (0.1.1 release candidate, 2026-12-28): symbolic links and
+- Saving (0.1.1, released 2026-12-28): symbolic links and
   junctions are resolved (`resolve_target`: canonicalize parent folder, then
   follow the leaf link chain via `read_link`/`symlink_metadata` up to 64 hops,
   absolute and relative targets) and the resolved target is updated in place;
@@ -180,13 +180,20 @@ platform questions. Target: Windows 11 x64; non-UI logic kept portable.
   passed. Full `check.bat` passed on 2026-12-28: `cargo test` reports **138
   passed**; **127 tests actually executed** = 81 unit + 24 `file_io` + 16
   `recovery` + 6 `startup`; **11 file-symlink bodies skipped locally** (not
-  counted as verified). `test-recovery-e2e.bat` 8/8. Independent review: round
+  counted as verified locally). The helper fails closed under
+  `CI`/`GITHUB_ACTIONS`, and public CI run `52206337057` (push `main`,
+  `2f5f727`) and release run `52209788540` build job `161450786533` passed
+  `cargo test --locked`, so they ran in CI (inferred; raw CI logs require
+  GitHub sign-in). `test-recovery-e2e.bat` 8/8. Independent review: round
   1 on base `50229b4` **APPROVE WITH FIXES** (no BLOCKER/HIGH), round 2 on the
   full candidate **APPROVE WITH FIXES** (no BLOCKER/HIGH; documentation/wording
   findings plus optional LOW fingerprint hardening); all findings addressed and
   final delta re-review confirmed before the local commit; residual risk: the
-  11 symlink bodies. Symbolic-link regression tests
-  must still be confirmed on CI or a symlink-capable machine (not yet observed).
+  11 symlink bodies were not executed locally. A local symlink-capable
+  (Developer Mode/elevated) run remains optional. 0.1.1 is released (tag
+  `v0.1.1` = `2f5f727`; release id `500278352`, ZIP 6,575,782 bytes, SHA-256
+  `dafd1863...0a1c6e`); catalog still lists 0.1.0 until the 0.1.1 catalog PR
+  merges (entry/patch and upstream catalog tests done; PR not submitted).
   The 0.1.0 release itself still used rename (replaced links, lost the
   attributes).
 - No single-instance lock; multiple rustypad processes are allowed. Recovery
@@ -198,7 +205,7 @@ platform questions. Target: Windows 11 x64; non-UI logic kept portable.
   hardware testing.
 - Dialogs: the 0.1.0 release used `GetOpenFileNameW`/`GetSaveFileNameW`
   (`comdlg32`, `Win32_UI_Controls_Dialogs`), which RustyFiles' per-user COM
-  hook did not intercept; the 0.1.1 release candidate uses COM
+  hook did not intercept; 0.1.1 uses COM
   `IFileOpenDialog`/`IFileSaveDialog` with `FileDialogError` localized modal
   errors and no environment changes, so the picker appears when the hook is
   enabled (modern Windows dialog otherwise). Still not a documented add-on
