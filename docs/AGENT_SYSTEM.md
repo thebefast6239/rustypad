@@ -585,7 +585,11 @@ CI/tag release and public HTTPS RustyFiles install verification.
   release workflow run `52209788540` both jobs success; release id `500278352`
   "rustypad 0.1.1" published 2026-12-28T02:55:24Z with 4 assets by
   `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`;
-  catalog still lists 0.1.0 and the catalog PR is not submitted yet):**
+  catalog still lists 0.1.0 and catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
+  merged — its upstream PR CI run `52219521222` overall failed only from the
+  pre-existing upstream `deny` job on other PRs; the build/test jobs passed;
+  no PR change needed):**
   - Implemented and locally verified: COM
     `IFileOpenDialog`/`IFileSaveDialog` dialogs with `FileDialogError` localized
     modal error (Cancel is `Ok(None)`); **no environment mutation** (the
@@ -693,14 +697,22 @@ CI/tag release and public HTTPS RustyFiles install verification.
     0 failed, 0 ignored (2907 filtered out); `who_made_an_addon --locked` 1
     passed, 0 failed, 0 ignored (2919 filtered out); warnings pre-existing
     upstream only; evidence `.agent/reports/upstream-catalog-tests-0.1.1.md`.
-  - Still pending: owner opens the catalog PR titled `rustypad in the add-on
-    list is 0.1.1` with `dist\addons.json` / `dist\addons.patch` /
-    `dist\PR_BODY.md` (not submitted; catalog still lists 0.1.0); after merge,
-    verify public HTTPS 0.1.1 install/Open/live look/Remove and a real public
-    0.1.0 → 0.1.1 update in an isolated stand; owner manual checks
-    (`docs/MANUAL_TESTING.md`). 0.2.0 "Everyday comfort" features (tabs,
-    find/replace, line numbers, recent files, font selection, drag and drop,
-    larger files) and optional `locales` are planned only.
+  - Catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111)
+    (opened 2026-12-28T03:48:11Z; title `rustypad in the add-on list is 0.1.1`;
+    head branch `thebefast6239:update-rustypad-0.1.1` at `5627d0a`; base `main`
+    `fc23e843`; only `addons.json`, +9/-9; mergeable true, `mergeable_state:
+    unstable`; 0 comments/reviews) is open and not merged. Upstream PR CI run
+    `52219521222` overall `failure`: `check-linux`, `build-arm64`,
+    `check-linux-app`, `test` (Windows workspace tests) and `build` succeeded;
+    only `deny` (`EmbarkStudios/cargo-deny-action@v2`) failed — pre-existing
+    upstream issue unrelated to rustypad (unrelated PR #7112 same pattern; PR
+    #7090 description notes it; exact log requires GitHub sign-in). Still
+    pending: wait for the maintainer (do not modify the PR), then verify public
+    HTTPS 0.1.1 install/Open/live look/Remove and a real public 0.1.0 → 0.1.1
+    update in an isolated stand; owner manual checks (`docs/MANUAL_TESTING.md`).
+    0.2.0 "Everyday comfort" features (tabs, find/replace, line numbers,
+    recent files, font selection, drag and drop, larger files) and optional
+    `locales` are planned only.
   - Remaining manual/unverified: full interactive `test-addon-lifecycle.bat`,
     DPI 125/150%, physical Cyrillic/IME, forced GPU/old-Windows fallback, full
     appearance-control click-through, full native dialog visual pass,

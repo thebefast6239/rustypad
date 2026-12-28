@@ -261,7 +261,9 @@ the 0.1.0 release used temp+rename only):
   `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,
   `origin: local-build`) is local-only, never catalog values; the earlier
   6,579,007-byte `07595d81...f7f9967` local build is historical. Catalog still
-  lists 0.1.0 until the 0.1.1 catalog PR merges (not submitted yet).
+  lists 0.1.0 until the 0.1.1 catalog PR merges (catalog PR #7111 is open, not
+  merged; overall CI red only from the pre-existing upstream `deny` job; the
+  build/test jobs passed).
 - `test-recovery-e2e.bat` (`scripts/test-recovery-e2e.ps1`) is the automated
   real-process check (Win32 window messages, isolated temp config,
   `E2E_RECOVERY_OK`) — requires an interactive desktop, not in `check.bat`/CI,

@@ -193,7 +193,10 @@ platform questions. Target: Windows 11 x64; non-UI logic kept portable.
   (Developer Mode/elevated) run remains optional. 0.1.1 is released (tag
   `v0.1.1` = `2f5f727`; release id `500278352`, ZIP 6,575,782 bytes, SHA-256
   `dafd1863...0a1c6e`); catalog still lists 0.1.0 until the 0.1.1 catalog PR
-  merges (entry/patch and upstream catalog tests done; PR not submitted).
+  merges (entry/patch and upstream catalog tests done; catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
+  merged — overall CI red only from the pre-existing upstream `deny` job, the
+  build/test jobs passed; no PR change needed).
   The 0.1.0 release itself still used rename (replaced links, lost the
   attributes).
 - No single-instance lock; multiple rustypad processes are allowed. Recovery

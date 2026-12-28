@@ -336,7 +336,11 @@ claimed.
   `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
   `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`. Generic
   catalog checks, not rustypad-specific URL/SHA assertions; the earlier 13/13
-  and 1/1 results were for the 0.1.0 entry. Catalog PR not submitted yet.
+  and 1/1 results were for the 0.1.0 entry. Catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
+  merged; changes only `addons.json`); its upstream PR CI run `52219521222` is
+  red only because the pre-existing `deny` job fails on other upstream PRs too
+  (the build/test jobs passed).
 - Fresh upstream audit 2026-12-28T03:09:52Z: upstream `main` unchanged at
   `fc23e84318373ce685a0fcde589f24454ef63ece` (0 commits since the earlier
   audit), `docs/addons.md`/`addons.json` unchanged (25 entries, rustypad 24th at

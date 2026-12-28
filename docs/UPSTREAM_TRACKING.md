@@ -93,8 +93,17 @@ research lives in `docs/INTEGRATION.md`; compliance status in
   `addons_page` 13 passed / 0 failed / 0 ignored, 2907 filtered out;
   `who_made_an_addon` 1 passed / 0 failed / 0 ignored, 2919 filtered out;
   evidence `.agent/reports/upstream-catalog-tests-0.1.1.md`). **The catalog
-  still lists 0.1.0**; the catalog PR (title `rustypad in the add-on list is
-  0.1.1`) is **not submitted yet** (owner-only action); public HTTPS 0.1.1
+  still lists 0.1.0**; catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is **open**
+  (title `rustypad in the add-on list is 0.1.1`; opened 2026-12-28T03:48:11Z;
+  head `thebefast6239:update-rustypad-0.1.1` at
+  `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`; base `main` `fc23e843`; only
+  `addons.json`, +9/-9; mergeable true, `mergeable_state: unstable`; 0
+  comments/reviews; not merged). Its upstream PR CI run `52219521222` overall
+  failed only because the pre-existing upstream `deny` job fails on other
+  upstream PRs too (`check-linux`, `build-arm64`, `check-linux-app`, `test` and
+  `build` succeeded; exact cargo-deny log requires GitHub sign-in; unrelated PR
+  #7112 same pattern). No PR change needed; public HTTPS 0.1.1
   install/live look/Remove and a real public 0.1.0 → 0.1.1 update are not
   verified yet. Local package values are never catalog values.
 
@@ -195,7 +204,7 @@ research lives in `docs/INTEGRATION.md`; compliance status in
 | Area | Verified change | Impact on rustypad | Action |
 | --- | --- | --- | --- |
 | `docs/addons.md` | `52ab3c6c` (2026-12-27) adds optional `locales`; unchanged at `fc23e843` (169 lines, sha256 `6A2FBFCA…F5616517`). Rules 1–7 and entry requirements unchanged; VirusTotal lines 36–38; update = newer `version` + new files (~line 155); PR title example (~line 166) | No change required for 0.1.1; next catalog update replaces existing entry values and PR includes the new VirusTotal link | Follow `docs/addons.md` for the 0.1.1 catalog update |
-| `addons.json` | At `fc23e843` byte-identical to `b7be8850`: 25 entries, rustypad 24th (index 23, still lists 0.1.0), last `dockplay`; sha256 `8B121961…E944C660` | 0.1.1 must replace the existing entry, not append | `prepare-addon-entry.ps1` rewrites in place; fixed during the real run and live run exit 0 against the public `v0.1.1` release generated the updated entry/patch in `dist\`; catalog PR not submitted yet |
+| `addons.json` | At `fc23e843` byte-identical to `b7be8850`: 25 entries, rustypad 24th (index 23, still lists 0.1.0), last `dockplay`; sha256 `8B121961…E944C660` | 0.1.1 must replace the existing entry, not append | `prepare-addon-entry.ps1` rewrites in place; fixed during the real run and live run exit 0 against the public `v0.1.1` release generated the updated entry/patch in `dist\`; catalog PR #7111 is open (not merged; only `addons.json`, +9/-9; overall CI red only from the pre-existing upstream `deny` job, build/test jobs passed) |
 | `addons.rs` / `addons_page.rs` / settings | No generic add-on settings/actions/editor contract; settings hardcoded for 5 first-party add-ons; `has_settings("rustypad") == false`; `text_editor_path` / `edit_in_text_editor` behavior unchanged | No Settings page or default-editor integration can be added from the add-on alone; manual workaround documented | Upstream enhancement needed; no unofficial hack |
 | `crates/rf-dialog`, `dialog_reg.rs`, `picker.rs` | Per-user COM hook for `IFileOpenDialog`/`IFileSaveDialog` → `rustyfiles.exe --pick`; bypass env vars; env inherited by picker | Not an add-on API; intercepts rustypad 0.1.1 COM dialogs; rustypad must not clear env vars | Keep documented as unofficial; no new dependencies |
 | `crates/rf-glass` | Source unchanged at `fc23e843`; earlier `engine.rs` +63/-7 since `11c2033` (Windows 10/Dock internals, no public API change) | None; pin stays `d8a815d` | Do not bump blindly |
@@ -265,8 +274,12 @@ research lives in `docs/INTEGRATION.md`; compliance status in
   only; evidence `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
   `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log` — and
   verify a real public 0.1.0 → 0.1.1 update in an isolated stand (not done;
-  local simulations only). The catalog PR is not submitted yet. Repository has
-  no code signing and no ARM64 package claim.
+  local simulations only). Catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
+  merged; only `addons.json`, +9/-9; upstream PR CI run `52219521222` overall
+  failed only from the pre-existing upstream `deny` job — build/test jobs
+  passed; wait for maintainer, do not modify the PR). Repository has no code
+  signing and no ARM64 package claim.
 - 0.1.1 verification status: local `check.bat` passed; `cargo test --locked`
   reports **138 passed** = 81 unit + 35 `file_io` + 16 `recovery` + 6
   `startup`; `--nocapture` prints **11 `SKIP ... Windows error 1314`** lines,

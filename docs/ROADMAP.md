@@ -10,7 +10,10 @@ success; release id `500278352`, 4 assets by `github-actions[bot]`, ZIP
 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`): it fixes the maintainer's
 save-safety request and the dialog gap. The RustyFiles catalog still lists
 0.1.0 until the 0.1.1 catalog update PR is merged (entry/patch generated from
-the real release, upstream catalog tests passed; PR not submitted yet). The
+the real release, upstream catalog tests passed; catalog PR
+[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
+merged — overall CI red only from the pre-existing upstream `deny` job, the
+build/test jobs passed; no PR change needed). The
 planned 0.2.0 "Everyday comfort" feature work is still future and not
 implemented.
 
@@ -110,7 +113,7 @@ Add-on Ready (this stage):
   documentation/wording findings plus optional LOW fingerprint hardening); all
   findings addressed and final delta re-review confirmed before the local
   commit.
-- **Catalog update tooling — real run done; catalog PR pending.**
+- **Catalog update tooling — real run done; catalog PR #7111 open, not merged.**
   `scripts/prepare-addon-entry.ps1` was rewritten to replace the single
   existing `rustypad` entry in `addons.json` in place (version, URL, SHA-256,
   size; preserve everything else) and produce the minimal patch; offline mock
@@ -125,9 +128,16 @@ Add-on Ready (this stage):
   `dist\PR_TITLE.txt` and `dist\PR_BODY.md`. The owner supplied the new
   VirusTotal link (hash matches the published ZIP), and upstream catalog tests
   with the updated entry passed (13/13 `addons_page`, 1/1 `who_made_an_addon`
-  at `fc23e843`, 2907/2919 filtered out). Remaining: owner opens the catalog PR
-  (`rustypad in the add-on list is 0.1.1`, not submitted), then verify public
-  HTTPS 0.1.1 install/live look/Remove and a real public 0.1.0 → 0.1.1 update.
+  at `fc23e843`, 2907/2919 filtered out). Catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (opened
+  2026-12-28T03:48:11Z; title `rustypad in the add-on list is 0.1.1`; head
+  `5627d0a`; base `main` `fc23e843`; only `addons.json` +9/-9; mergeable true,
+  `mergeable_state: unstable`; 0 comments/reviews; not merged). Its upstream PR
+  CI run `52219521222` overall failed only from the pre-existing upstream `deny`
+  job on other PRs too (`check-linux`, `build-arm64`, `check-linux-app`, `test`
+  and `build` passed; exact cargo-deny log requires GitHub sign-in); no PR
+  change needed — wait for the maintainer. Remaining: verify public HTTPS 0.1.1
+  install/live look/Remove and a real public 0.1.0 → 0.1.1 update.
 - **Not implemented — RustyFiles default-editor integration.** The catalog
   contract has no generic add-on settings page or editor registration
   (`has_settings("rustypad")` is false); the existing
@@ -143,8 +153,9 @@ Add-on Ready (this stage):
   0.1.1", 2026-12-28) with 4 assets by `github-actions[bot]` (ZIP 6,575,782
   bytes, SHA-256 `dafd1863...0a1c6e`); fixed catalog script live run exit 0;
   upstream catalog tests passed; owner-supplied VirusTotal link (hash matches).
-- **Pending for 0.1.1:** catalog PR (owner-only; not submitted — the catalog
-  still lists 0.1.0); public HTTPS 0.1.1 install/live look/Remove; real public
+- **Pending for 0.1.1:** catalog PR #7111 is open, not merged (wait for
+  maintainer; do not modify the PR — the catalog still lists 0.1.0); public
+  HTTPS 0.1.1 install/live look/Remove; real public
   0.1.0 → 0.1.1 update verification; owner manual checks. The local package
   `dist\rustypad-0.1.1-x64.zip` (6,579,126 bytes, SHA-256
   `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,

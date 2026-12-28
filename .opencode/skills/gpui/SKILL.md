@@ -120,8 +120,10 @@ cargo build --release --locked
   `main`; public CI run `52206337057` success; release run `52209788540` both
   jobs success; release id `500278352`, published 2026-12-28, 4 assets by
   `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`; the
-  catalog still lists 0.1.0 until the 0.1.1 catalog PR merges — not submitted
-  yet): RustyFiles-style COM file dialogs
+  catalog still lists 0.1.0 until the 0.1.1 catalog PR merges — catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
+  merged; overall CI red only from the pre-existing upstream `deny` job, the
+  build/test jobs passed): RustyFiles-style COM file dialogs
   (`IFileOpenDialog`/`IFileSaveDialog`, `FileDialogError` localized modal error
   on failure, Cancel = `Ok(None)`, optional RustyFiles picker via its per-user
   hook when enabled, standard Windows dialog otherwise; **no environment

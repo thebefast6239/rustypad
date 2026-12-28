@@ -184,8 +184,14 @@ claim partnership with or endorsement by the RustyFiles author.
   `addons_page`, 1/1 `who_made_an_addon` at `fc23e843`); the owner-supplied
   VirusTotal link matches the published ZIP
   <https://www.virustotal.com/gui/file/dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e>.
-  The catalog still lists 0.1.0; the catalog PR titled
-  `rustypad in the add-on list is 0.1.1` is not submitted yet.
+  The catalog still lists 0.1.0; catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (title
+  `rustypad in the add-on list is 0.1.1`, head `5627d0a`, base `fc23e843`, only
+  `addons.json` +9/-9) is open, not merged. Its upstream PR CI run
+  `52219521222` overall failed only because the pre-existing upstream `deny`
+  job fails on other upstream PRs too (`check-linux`, `build-arm64`,
+  `check-linux-app`, `test` and `build` passed; exact cargo-deny log requires
+  GitHub sign-in). No PR change needed; wait for the maintainer.
 
 ## 3. Launch and file-open paths
 
@@ -686,7 +692,11 @@ Settings menu after a local override. rustypad never writes `look.json`.
   version `0.1.1`, x64 URL `.../download/v0.1.1/rustypad-0.1.1-x64.zip`,
   SHA-256 `dafd1863...0a1c6e`, size `6575782`, icon
   `.../download/v0.1.1/rustypad-256.png`, 4 raw `v0.1.1` screenshots,
-  other fields preserved. Catalog PR not submitted yet. Historical 0.1.0 run:
+  other fields preserved. Catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
+  merged; only `addons.json`, +9/-9; overall CI red only from the pre-existing
+  upstream `deny` job; build/test jobs passed; no PR change needed). Historical
+  0.1.0 run:
   plain invocation exit 0 against `v0.1.0`, producing
   `dist\addons-entry.json`
   2,699 B (SHA-256

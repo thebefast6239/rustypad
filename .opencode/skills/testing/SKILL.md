@@ -149,7 +149,13 @@ skips final "press Enter" pauses, not owner clicks in RustyFiles).
   out); warnings pre-existing upstream only; evidence
   `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
   `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`.
-  Catalog still lists 0.1.0; PR not submitted yet. Independent review: round 1 on base `50229b4`
+  Catalog still lists 0.1.0; catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
+  merged; title `rustypad in the add-on list is 0.1.1`, head `5627d0a`, base
+  `fc23e843`, only `addons.json` +9/-9, mergeable true/`unstable`, 0
+  comments/reviews; its upstream PR CI run `52219521222` overall failed only
+  from the pre-existing upstream `deny` job — build/test jobs passed; no PR
+  change needed). Independent review: round 1 on base `50229b4`
   **APPROVE WITH FIXES** (no BLOCKER/HIGH; MEDIUM retarget-to-missing-target
   bug, MEDIUM stale 0.1.0/0.2.0 version/docs, LOW/NIT items); round 2 on the
   full candidate **APPROVE WITH FIXES** (no BLOCKER/HIGH; documentation/wording
@@ -220,8 +226,11 @@ skips final "press Enter" pauses, not owner clicks in RustyFiles).
   --locked` 1 passed, 0 failed, 0 ignored (2919 filtered out); warnings
   pre-existing upstream only; evidence `.agent/reports/upstream-catalog-tests-0.1.1.md`,
   logs `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`.
-  Catalog PR not submitted; public HTTPS 0.1.1 install/Open/live look/Remove
-  and real public 0.1.0 → 0.1.1 update still unverified.
+  Catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is
+  open (not merged; overall CI red only from the pre-existing upstream `deny`
+  job, the 5 build/test jobs passed; no PR change needed; wait for the
+  maintainer); public HTTPS 0.1.1 install/Open/live look/Remove and real public
+  0.1.0 → 0.1.1 update still unverified.
 - **0.1.0 historical (2026-12-27):** clean-history public repo
   `thebefast6239/rustypad`: `main` = 3 commits, tag
   `v0.1.0` = `31ceda6`; fresh clone/API audit: only refs `main` + `v0.1.0`, 132
@@ -408,7 +417,7 @@ not implemented in 0.1.1.
 review/release commits; public CI run `52206337057` success; release workflow
 run `52209788540` both jobs success; release `v0.1.1` id `500278352`, 4 assets
 by `github-actions[bot]`, ZIP 6,575,782 bytes SHA-256 `dafd1863...0a1c6e`;
-catalog still lists 0.1.0; catalog PR not submitted):
+catalog still lists 0.1.0; catalog PR #7111 open, not merged):
 
 - **Automated (local):** full `check.bat` (`RUSTYPAD_NO_PAUSE=1`) passed on
   2026-12-28 (fmt/check/clippy/tests/debug+release builds/`cargo audit` 0.23.0
@@ -477,9 +486,18 @@ catalog still lists 0.1.0; catalog PR not submitted):
   `prepare-addon-entry.ps1` live run exit 0 generated the updated entry/patch
   in `dist\` (replacing the existing entry in place); upstream catalog tests
   with the updated entry passed (13/13 `addons_page`, 1/1 `who_made_an_addon`).
-- **Still open:** owner opens the catalog PR titled `rustypad in the add-on
-  list is 0.1.1` with `dist\addons.json` / `dist\addons.patch` / `dist\PR_BODY.md`
-  (not submitted; catalog still lists 0.1.0); after merge, verify public HTTPS
-  0.1.1 install/Open/live look/Remove and a real public 0.1.0 → 0.1.1 update in
-  an isolated stand; owner manual checklist. 0.2.0 "Everyday comfort"
-  features and optional `locales` are planned only.
+- **Still open:** catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
+  merged (title `rustypad in the add-on list is 0.1.1`, head
+  `thebefast6239:update-rustypad-0.1.1` at `5627d0a`, base `main` `fc23e843`;
+  only `addons.json`, +9/-9; mergeable true, `mergeable_state: unstable`; 0
+  comments/reviews; created 2026-12-28T03:48:11Z). Upstream PR CI run
+  `52219521222` overall `failure`: `check-linux`, `build-arm64`,
+  `check-linux-app`, `test` (Windows workspace tests) and `build` succeeded;
+  only `deny` failed — pre-existing upstream issue on other PRs too (unrelated
+  PR #7112 same pattern; PR #7090 description notes it; exact cargo-deny log
+  requires GitHub sign-in). Wait for the maintainer; do not modify the PR;
+  catalog still lists 0.1.0. After merge, verify public HTTPS 0.1.1
+  install/Open/live look/Remove and a real public 0.1.0 → 0.1.1 update in an
+  isolated stand; owner manual checklist. 0.2.0 "Everyday comfort" features
+  and optional `locales` are planned only.

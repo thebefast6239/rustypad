@@ -9,8 +9,11 @@ commits; public CI run `52206337057` success; release workflow run `52209788540`
 both jobs success; release id `500278352`, 4 assets by `github-actions[bot]`,
 ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`). The RustyFiles catalog still
 lists 0.1.0 until the 0.1.1 catalog PR merges (its entry/patch were generated
-from the real release and upstream catalog tests passed; PR not submitted
-yet). 0.1.1 includes the COM file dialogs/optional RustyFiles picker and
+from the real release and upstream catalog tests passed; catalog PR
+[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
+merged — CI overall red only from the pre-existing upstream `deny` job; the
+build/test jobs passed; no PR change needed). 0.1.1 includes the COM file
+dialogs/optional RustyFiles picker and
 symlink-aware/`ReplaceFileW` saves described below. Review history: round 1 on base `50229b4` **APPROVE WITH
 FIXES** (no BLOCKER/HIGH; MEDIUM retarget-to-missing-target bug, MEDIUM stale
 0.1.0/0.2.0 version/docs, LOW/NIT items); round 2 on the full candidate
@@ -593,7 +596,10 @@ back to the real Windows dialog if `--pick` fails or times out.
   catalog provenance; the earlier 6,579,007-byte `07595d81...f7f9967` local
   build is historical. Catalog tests with the updated entry passed (13/13
   `addons_page`, 1/1 `who_made_an_addon` at `fc23e843`); catalog still lists
-  0.1.0 and the catalog PR is not submitted yet.
+  0.1.0 and catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open, not
+  merged (only `addons.json`; overall CI red only from the pre-existing
+  upstream `deny` job, build/test jobs passed).
 - 0.1.1 file-dialog live checks (2026-12-28, isolated `RUSTYPAD_CONFIG_DIR`,
   evidence in ignored `.agent/reports/live-dialog-*`): hook ON Open EN/RU +
   Save As EN opened the RustyFiles picker in the running session with owner
@@ -753,7 +759,10 @@ back to the real Windows dialog if `--pick` fails or times out.
   reformatted spacing/apostrophes only; 24th of 25 entries at verified `main`
   `fc23e843`/`b7be8850`, last `dockplay`). The catalog still lists 0.1.0; the
   0.1.1 entry/patch were generated from the real release and upstream catalog
-  tests passed, but the catalog PR is not submitted yet.
+  tests passed; catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
+  merged; upstream PR CI red only from the pre-existing `deny` job on other
+  PRs; all build/test jobs passed).
 - ARM64 not built/verified; only x64 packaged.
 - HyperGlass stays `Starting` while the window is hidden, minimised, or fully
   covered (rf-glass design); it starts once visible and falls back if it fails.

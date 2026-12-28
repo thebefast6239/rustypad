@@ -37,8 +37,15 @@ catalog still lists **0.1.0** (experimental) until the 0.1.1 catalog update PR
 is merged; the 0.1.1 entry/patch generated from the real release and a new
 VirusTotal link are prepared, upstream catalog tests with the updated entry
 passed (13/13 `addons_page`, 1/1 `who_made_an_addon` in a separate `fc23e843`
-clone with `dist/addons.patch` applied), and no catalog PR is open yet
-(owner-only action). Independent
+clone with `dist/addons.patch` applied), and the owner opened catalog PR
+[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) on 2026-12-28
+(head `5627d0a`, base `fc23e843`; only `addons.json` changed, +9/-9; open, not
+merged, mergeable true). Its upstream PR CI run `52219521222` is overall
+`failure` only because the pre-existing `deny` job fails on other upstream PRs
+too: `check-linux`, `build-arm64`, `check-linux-app`, `test` (Windows workspace
+tests) and `build` succeeded; the `deny` failure is unrelated to rustypad
+(`addons.json` only; the exact cargo-deny error log requires GitHub sign-in).
+No PR change is needed; the maintainer decides/merges. Independent
 review history: round 1 (base `50229b4`) **APPROVE WITH FIXES** (no
 BLOCKER/HIGH; MEDIUM retarget-to-missing-target bug, MEDIUM stale 0.1.0/0.2.0
 version/docs, LOW/NIT items; fixes implemented in the release); round 2 (full
@@ -346,7 +353,9 @@ by Git. `docs/AGENT_SYSTEM.md` documents the team architecture.
   two-job `release.yml` (title "rustypad 0.1.1"), a push to `main` never
   publishes, and a full workflow rerun after publishing fails closed. Keep both
   `v0.1.0` and `v0.1.1` immutable; the owner alone pushes/tags/publishes and
-  opens the catalog PR. The catalog PR for 0.1.1 is not open yet.
+  opens the catalog PR. Catalog PR #7111 is open (not merged); its CI is red
+  only from the pre-existing upstream `deny` job failure (build/test jobs
+  passed; no PR change needed).
 - Do not claim binaries are code-signed; they are not.
 
 ## 8. Commands and checks
@@ -536,7 +545,10 @@ release workflow run `52209788540` both jobs success; release `v0.1.1` id
 complete for 0.1.1; Stage C is in progress** (real `prepare-addon-entry.ps1`
 run exit 0 and the updated entry/patch generated; upstream catalog tests with
 the updated entry passed 13/13 `addons_page` and 1/1 `who_made_an_addon`;
-catalog PR not submitted yet — the catalog still lists 0.1.0):
+catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open
+(not merged; CI overall red only from the pre-existing upstream `deny` job;
+build/test jobs passed, only `addons.json` changed) — the catalog still lists
+0.1.0):
 
 - **Implemented — COM file dialogs and optional RustyFiles picker.** Open/Save
   As use COM `IFileOpenDialog`/`IFileSaveDialog` (STA thread, owner HWND,
@@ -661,17 +673,28 @@ catalog PR not submitted yet — the catalog still lists 0.1.0):
   simulation only; a real public 0.1.0 → public 0.1.1 update with the published
   release is still untested, as is public HTTPS install/Open/live look/Remove
   with the published 0.1.1 package.
-- **Still pending for 0.1.1 Stage C:** owner opens the catalog PR titled
-  `rustypad in the add-on list is 0.1.1` with the new VirusTotal link and
-  concise English description (materials in `docs/ADDON_SUBMISSION.md`,
-  `dist\PR_BODY.md`, `dist\addons.json`); verify a real public
+- **Still pending for 0.1.1 Stage C:** catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (opened
+  2026-12-28T03:48:11Z; title `rustypad in the add-on list is 0.1.1`; head
+  branch `thebefast6239:update-rustypad-0.1.1`, head commit
+  `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`; base `main` `fc23e843`; only
+  `addons.json`, +9/-9; mergeable true, mergeable_state `unstable`; 0
+  comments/reviews) is open and not merged. Its upstream PR CI run
+  `52219521222` overall `failure`: `check-linux`, `build-arm64`,
+  `check-linux-app`, `test` and `build` succeeded; only `deny`
+  (`EmbarkStudios/cargo-deny-action@v2`, check advisories/licenses/sources/bans)
+  failed — a pre-existing upstream issue unrelated to rustypad (other upstream
+  PRs fail it too, e.g. PR #7112 and PR #7090's description; exact error text
+  requires GitHub sign-in). No PR change is needed; the owner should not modify
+  the PR and waits for the maintainer. Then verify a real public
   0.1.0 → public 0.1.1 update (and public HTTPS install/live look/Remove with
-  the published 0.1.1 package) in an isolated stand after release; owner manual
-  checks (`docs/MANUAL_TESTING.md`). Upstream catalog tests with the updated
-  entry passed on 2026-12-28 in `.agent/upstream-rustyfiles` at `fc23e843` with
+  the published 0.1.1 package) in an isolated stand; owner manual checks
+  (`docs/MANUAL_TESTING.md`). Upstream catalog tests with the updated entry
+  passed on 2026-12-28 in `.agent/upstream-rustyfiles` at `fc23e843` with
   `dist/addons.patch` applied: `addons_page` 13 passed, 0 failed, 0 ignored
   (2907 filtered out); `who_made_an_addon` 1 passed, 0 failed, 0 ignored (2919
   filtered out); evidence `.agent/reports/upstream-catalog-tests-0.1.1.md`.
+  Catalog still lists 0.1.0.
   0.2.0 "Everyday comfort" features (tabs, find/replace, line numbers, recent
   files, font selection, drag and drop, larger files) and optional `locales`
   remain planned only.

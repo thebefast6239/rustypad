@@ -98,9 +98,12 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   `github-actions[bot]` (ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`).
   The updated entry/patch were generated from the real release and upstream
   catalog tests with the updated entry passed (13/13 `addons_page`, 1/1
-  `who_made_an_addon`); the catalog still lists 0.1.0 and the catalog PR
-  (title `rustypad in the add-on list is 0.1.1`) is not submitted yet. Discord
-  invite (owner-only optional; agents do not contact).
+  `who_made_an_addon`); the catalog still lists 0.1.0 and catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (title `rustypad
+  in the add-on list is 0.1.1`, head `5627d0a`, base `fc23e843`, only
+  `addons.json` +9/-9) is open, not merged — overall CI red only from the
+  pre-existing upstream `deny` job; the build/test jobs passed; no PR change
+  needed. Discord invite (owner-only optional; agents do not contact).
 - **Since `fc08c41`:** contract paths unchanged: `docs/addons.md`, `addons.rs`,
   `addon_look.rs`, `rf-glass`, `rf-dialog`, `picker.rs`, `dialog_reg.rs`;
   `addons_page.rs` changes since `fc08c41` are only a 3-line hypersnip
@@ -150,7 +153,9 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   warnings pre-existing upstream only; evidence
   `.agent/reports/upstream-catalog-tests-0.1.1.md` and logs
   `upstream-catalog-addons-page.log`, `upstream-catalog-who-made.log`. Catalog
-  PR for 0.1.1 not submitted yet.
+  PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) for 0.1.1 is
+  open (not merged; overall CI red only from the pre-existing upstream `deny`
+  job; build/test jobs passed; no PR change needed).
 - Upstream `Cargo.toml` pins GPUI crates from `rf-gpui` rev
   `99997d0a547bdcf5295c26cd5b29f4f0e21166e0` (unchanged); rustypad uses crates.io
   GPUI 0.3.0 + gpui-component 1.1.0 + one-line vendor renderer patch.
@@ -356,9 +361,18 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   <https://www.virustotal.com/gui/file/dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e>
   (hash matches the published ZIP; verdict not inspected by agents). Upstream
   catalog tests with the updated entry passed (13/13 `addons_page`, 1/1
-  `who_made_an_addon`). The PR must include the new VirusTotal scan link for
-  the new ZIP, use PR title `rustypad in the add-on list is 0.1.1` and change
-  only `addons.json`; it is not submitted yet. Upstream `main` moves fast;
+  `who_made_an_addon`). Catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) is open (not
+  merged; title `rustypad in the add-on list is 0.1.1`, head
+  `thebefast6239:update-rustypad-0.1.1` at
+  `5627d0a4081a8ceda9063e9bba89e826ce5f38a3`, base `main` `fc23e843`; only
+  `addons.json`, +9/-9; mergeable true, `mergeable_state: unstable`; 0
+  comments/reviews). Upstream PR CI run `52219521222` overall `failure`:
+  `check-linux`, `build-arm64`, `check-linux-app`, `test` and `build`
+  succeeded; only `deny` failed — pre-existing upstream issue on other PRs too
+  (PR #7112 same pattern; PR #7090 description notes it; exact cargo-deny log
+  requires GitHub sign-in). No PR change needed; wait for the maintainer.
+  Upstream `main` moves fast;
   always re-fetch and re-verify before relying on these facts. 0.1.1 is
   publicly released (tag `v0.1.1` = `2f5f727` on `main`; local `main` =
   `origin/main` = tag; public CI run `52206337057` success; release workflow

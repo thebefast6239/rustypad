@@ -37,8 +37,11 @@ window lifetimes, or when verifying Mica/Mica Alt/Acrylic/Solid/HyperGlass.
   release id `500278352`, 4 assets by `github-actions[bot]`, ZIP 6,575,782
   bytes, SHA-256 `dafd1863...0a1c6e`); its updated catalog entry/patch were
   generated from the real release and upstream catalog tests passed (13/13
-  `addons_page`, 1/1 `who_made_an_addon`), but the catalog PR is not submitted
-  yet.
+  `addons_page`, 1/1 `who_made_an_addon`); catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (title `rustypad
+  in the add-on list is 0.1.1`, head `5627d0a`, base `fc23e843`, only
+  `addons.json` +9/-9) is open, not merged — overall CI red only from the
+  pre-existing upstream `deny` job, the build/test jobs passed.
   `rf-gpui` pin unchanged (`99997d0a...`). Earlier `crates/rf-glass/src/engine.rs`
   changed +63/-7 since `11c2033` (Windows 10/Dock glass internals, no public
   API change, not in our pinned rev; rustypad targets Windows 11 and falls back
