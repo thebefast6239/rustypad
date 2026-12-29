@@ -7,10 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, KeyBinding, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*, px, size,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyBinding,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*, px,
+    size,
 };
-use gpui_component::input::{Copy, Cut, InputEvent, Paste, Redo, SelectAll, TextareaState, Undo};
+use gpui_component::input::{
+    Copy, Cut, InputEvent, InputState, Paste, Redo, SelectAll, TextareaState, Undo,
+};
 use gpui_platform::application;
 
 use crate::assets::Assets;
@@ -25,6 +28,7 @@ use crate::file_io::{
     normalize_newlines, read_text_file, read_text_file_cancellable, read_text_file_with_encoding,
     read_text_file_with_encoding_cancellable, same_file_path, write_text_file,
 };
+use crate::find::{self, FindOptions, FindResult, MatchRange};
 use crate::i18n::{self, Key, Language};
 use crate::look::{self, LookColor, LookEvent, LookWatcher};
 use crate::materials::{Materials, PollOutcome, hwnd_of};
@@ -41,6 +45,12 @@ pub const APP_NAME: &str = "rustypad";
 pub const DIALOG_CONTEXT: &str = "rustypadDialog";
 /// Key context attached to the root view.
 pub const ROOT_CONTEXT: &str = "rustypadRoot";
+/// Key context attached to the find/replace panel strip.
+pub const FIND_CONTEXT: &str = "rustypadFind";
+/// Key context attached to the find panel's virtual focus sink (non-input
+/// controls only; the text fields must never inherit it, or Enter/Space would
+/// be intercepted while typing).
+pub const FIND_CONTROLS_CONTEXT: &str = "rustypadFindControls";
 
 const TOPBAR_HEIGHT: f32 = 40.0;
 const STATUSBAR_HEIGHT: f32 = 28.0;
@@ -61,6 +71,15 @@ const RECOVERY_BACKGROUND_THRESHOLD: usize = 2 * 1024 * 1024;
 /// How often the foreground task of a background load refreshes the progress
 /// display and checks whether the worker has finished.
 const LOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
+/// Quiet period after the last query, option or text change before a find
+/// search starts (matches the 120 ms typing debounce in the architecture).
+const FIND_DEBOUNCE: Duration = Duration::from_millis(120);
+/// Documents with at most this many UTF-8 bytes search on the UI thread after
+/// the debounce; larger documents search on a background worker with a
+/// generation guard (the counter shows "Searching…" meanwhile).
+const FIND_SYNC_THRESHOLD: usize = 2 * 1024 * 1024;
+/// Rows of clearance kept around the current match when scrolling it into view.
+const FIND_REVEAL_MARGIN_ROWS: usize = 1;
 
 /// Whether a file of `size` bytes opens through the background loading tab.
 /// Files above [`MAX_FILE_SIZE`] are left to the synchronous read path so the
@@ -98,7 +117,16 @@ actions!(
         DialogCancel,
         DialogUp,
         DialogDown,
-        DismissMenu
+        DismissMenu,
+        OpenFind,
+        OpenReplace,
+        FindNext,
+        FindPrevious,
+        FindFocusNext,
+        FindFocusPrevious,
+        FindActivate,
+        FindToggleUp,
+        FindToggleDown
     ]
 );
 
@@ -112,6 +140,27 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("ctrl-w", CloseTab, None),
+        // Registered after `gpui_component::init`, so these no-context bindings
+        // outrank the input engine's Ctrl+F/Ctrl+H actions (Search/Replace).
+        KeyBinding::new("ctrl-f", OpenFind, None),
+        KeyBinding::new("ctrl-h", OpenReplace, None),
+        KeyBinding::new("f3", FindNext, None),
+        KeyBinding::new("shift-f3", FindPrevious, None),
+        // In the find panel, Tab/Shift+Tab move the virtual focus. The input
+        // engine's own Tab handler propagates for single-line fields, so the
+        // FIND_CONTEXT binding runs next; when the panel focus sink is focused
+        // it is the only Tab binding. Enter/Space only activate non-input
+        // controls (FIND_CONTROLS_CONTEXT is not an ancestor of the inputs).
+        KeyBinding::new("tab", FindFocusNext, Some(FIND_CONTEXT)),
+        KeyBinding::new("shift-tab", FindFocusPrevious, Some(FIND_CONTEXT)),
+        KeyBinding::new("enter", FindActivate, Some(FIND_CONTROLS_CONTEXT)),
+        KeyBinding::new("space", FindActivate, Some(FIND_CONTROLS_CONTEXT)),
+        // Up and Down both toggle the focused Match case / Whole word control
+        // when a panel control has virtual focus (other focus positions no-op,
+        // and the input fields are outside FIND_CONTROLS_CONTEXT so their own
+        // Up/Down cursor movement is unaffected).
+        KeyBinding::new("up", FindToggleUp, Some(FIND_CONTROLS_CONTEXT)),
+        KeyBinding::new("down", FindToggleDown, Some(FIND_CONTROLS_CONTEXT)),
         KeyBinding::new("escape", DismissMenu, Some(ROOT_CONTEXT)),
         KeyBinding::new("enter", DialogConfirm, Some(DIALOG_CONTEXT)),
         KeyBinding::new("escape", DialogCancel, Some(DIALOG_CONTEXT)),
@@ -180,6 +229,10 @@ enum MenuAction {
     EditCopy,
     EditPaste,
     EditSelectAll,
+    EditFind,
+    EditFindNext,
+    EditFindPrevious,
+    EditReplace,
     ToggleWordWrap,
     AppearanceFollowRustyFiles,
     AppearanceLocal(ThemeSetting),
@@ -346,6 +399,13 @@ enum Dialog {
         count: usize,
         samples: Vec<char>,
     },
+    ReplaceAll {
+        tab: TabId,
+        query: String,
+        replacement: String,
+        options: FindOptions,
+        count: usize,
+    },
     #[cfg(windows)]
     TextDefaults,
     About,
@@ -444,6 +504,240 @@ enum BackgroundRecoveryWrite {
     Written(std::io::Result<PathBuf>),
 }
 
+/// Which find/replace text field an input event came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindField {
+    Query,
+    Replace,
+}
+
+impl FindField {
+    fn control(self) -> FindControl {
+        match self {
+            Self::Query => FindControl::Query,
+            Self::Replace => FindControl::ReplaceField,
+        }
+    }
+}
+
+/// One virtual-focus stop in the find/replace panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindControl {
+    Query,
+    ReplaceField,
+    MatchCase,
+    WholeWord,
+    Prev,
+    Next,
+    ReplaceOne,
+    ReplaceAll,
+    Close,
+}
+
+const FIND_MODE_CONTROLS: [FindControl; 6] = [
+    FindControl::Query,
+    FindControl::MatchCase,
+    FindControl::WholeWord,
+    FindControl::Prev,
+    FindControl::Next,
+    FindControl::Close,
+];
+
+const REPLACE_MODE_CONTROLS: [FindControl; 9] = [
+    FindControl::Query,
+    FindControl::ReplaceField,
+    FindControl::MatchCase,
+    FindControl::WholeWord,
+    FindControl::Prev,
+    FindControl::Next,
+    FindControl::ReplaceOne,
+    FindControl::ReplaceAll,
+    FindControl::Close,
+];
+
+/// Virtual-focus order for the find panel in the given mode.
+fn find_controls(replace_mode: bool) -> &'static [FindControl] {
+    if replace_mode {
+        &REPLACE_MODE_CONTROLS
+    } else {
+        &FIND_MODE_CONTROLS
+    }
+}
+
+/// Position of `control` in the panel's virtual-focus order.
+fn find_control_index(replace_mode: bool, control: FindControl) -> usize {
+    find_controls(replace_mode)
+        .iter()
+        .position(|candidate| *candidate == control)
+        .unwrap_or(0)
+}
+
+/// Next virtual-focus index, wrapping at both ends.
+///
+/// Only used by tests: interactive focus movement uses
+/// [`next_enabled_control`], which skips disabled controls.
+#[cfg(test)]
+fn find_focus_step(index: usize, len: usize, forward: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let index = index.min(len - 1);
+    if forward {
+        (index + 1) % len
+    } else {
+        (index + len - 1) % len
+    }
+}
+
+/// The text field a control focuses, when it is one of the two fields.
+fn find_control_field(control: FindControl) -> Option<FindField> {
+    match control {
+        FindControl::Query => Some(FindField::Query),
+        FindControl::ReplaceField => Some(FindField::Replace),
+        _ => None,
+    }
+}
+
+/// Whether a find panel control is enabled for activation and keyboard focus.
+///
+/// Query/replace fields, toggles and Close are always enabled while the panel
+/// can be used. Prev/Next and Replace/Replace All need a non-empty query, no
+/// search in flight, and at least one match. Disabled controls are skipped by
+/// Tab/Shift+Tab and never receive the focus ring.
+fn find_control_enabled(
+    control: FindControl,
+    query_empty: bool,
+    searching: bool,
+    total: usize,
+    actions_allowed: bool,
+) -> bool {
+    if !actions_allowed {
+        return false;
+    }
+    match control {
+        FindControl::Query
+        | FindControl::ReplaceField
+        | FindControl::MatchCase
+        | FindControl::WholeWord
+        | FindControl::Close => true,
+        FindControl::Prev
+        | FindControl::Next
+        | FindControl::ReplaceOne
+        | FindControl::ReplaceAll => !query_empty && !searching && total > 0,
+    }
+}
+
+/// Next enabled index in `order` after `current`, wrapping at both ends and
+/// skipping indices for which `enabled` is false. Returns `current` when
+/// nothing is enabled or `order` is empty. When `current` is not part of
+/// `order`, scanning starts from the beginning (forward) or end (backward).
+fn next_enabled_control(
+    order: &[usize],
+    current: usize,
+    forward: bool,
+    enabled: impl Fn(usize) -> bool,
+) -> usize {
+    if order.is_empty() {
+        return current;
+    }
+    if let Some(position) = order.iter().position(|&index| index == current) {
+        let len = order.len();
+        let mut pos = position;
+        for _ in 0..len {
+            pos = if forward {
+                (pos + 1) % len
+            } else {
+                (pos + len - 1) % len
+            };
+            let index = order[pos];
+            if enabled(index) {
+                return index;
+            }
+        }
+        current
+    } else if forward {
+        order
+            .iter()
+            .copied()
+            .find(|&index| enabled(index))
+            .unwrap_or(current)
+    } else {
+        order
+            .iter()
+            .rev()
+            .copied()
+            .find(|&index| enabled(index))
+            .unwrap_or(current)
+    }
+}
+
+/// Per-tab find/replace state, created lazily the first time the panel opens
+/// for that tab. Kept while the panel is closed so the last query,
+/// replacement, options and matches survive reopening and F3/Shift+F3 still
+/// work on the tab's last query.
+struct FindState {
+    query: Entity<InputState>,
+    replacement: Entity<InputState>,
+    query_text: String,
+    replacement_text: String,
+    options: FindOptions,
+    matches: FindResult,
+    current: Option<usize>,
+    dirty: bool,
+    searching: bool,
+    generation: u64,
+    open: bool,
+    replace_mode: bool,
+    /// Index into `find_controls(replace_mode)` of the virtually focused
+    /// control.
+    focus_index: usize,
+    /// Overrides the anchor offset used by the next applied search result
+    /// (set after Replace one / Replace All).
+    anchor_override: Option<usize>,
+    /// Direction for a navigation-triggered search result.
+    nav_forward: Option<bool>,
+    /// Select the current match on the next applied result even while the
+    /// panel is closed (F3/Shift+F3 on a large document).
+    reveal_on_result: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FindState {
+    /// Applies the text-change invalidation rule (see
+    /// [`find::FindInvalidation::on_text_changed`]): any in-flight search or
+    /// debounce timer captured an older generation and can no longer apply,
+    /// cached matches become dirty, and pending navigation/reveal/anchor work
+    /// is dropped.
+    fn invalidate_for_text_change(&mut self) {
+        let mut pending = find::FindInvalidation {
+            generation: self.generation,
+            dirty: self.dirty,
+            searching: self.searching,
+            reveal_on_result: self.reveal_on_result,
+            nav_forward: self.nav_forward,
+            anchor_override: self.anchor_override,
+        };
+        pending.on_text_changed();
+        self.generation = pending.generation;
+        self.dirty = pending.dirty;
+        self.searching = pending.searching;
+        self.reveal_on_result = pending.reveal_on_result;
+        self.nav_forward = pending.nav_forward;
+        self.anchor_override = pending.anchor_override;
+    }
+
+    /// Starts a fresh synchronous scan: bumps the generation so an in-flight
+    /// debounce timer or background search becomes stale, and clears the
+    /// `searching` flag. The anchor override is left for the caller to consume.
+    fn begin_sync_scan(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.searching = false;
+        self.reveal_on_result = false;
+        self.nav_forward = None;
+        self.generation
+    }
+}
+
 /// One open document tab. The editor entity stays alive (and preserves its
 /// cursor, selection, scroll position and undo history) while the tab is
 /// inactive; only the active tab is rendered.
@@ -466,6 +760,8 @@ struct Tab {
     /// Word wrap last applied to the editor state; avoids re-laying out a tab
     /// when the effective value did not change.
     soft_wrap: bool,
+    /// Per-tab find/replace state, created lazily on the first find open.
+    find: Option<FindState>,
     /// Keeps the per-tab editor subscriptions alive while the tab exists;
     /// dropping the tab drops them and releases the editor entity.
     _subscriptions: Vec<Subscription>,
@@ -525,6 +821,8 @@ pub struct Editor {
     recovery_offered_error: Option<RecoveryDialogError>,
     root_focus: FocusHandle,
     dialog_focus: FocusHandle,
+    /// Focus handle for the find panel's non-input controls.
+    find_focus: FocusHandle,
     last_window_title: String,
     subscriptions: Vec<Subscription>,
 }
@@ -636,6 +934,7 @@ impl Editor {
             recovery_offered_error: None,
             root_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
+            find_focus: cx.focus_handle(),
             last_window_title: String::new(),
             subscriptions: Vec::new(),
         };
@@ -710,11 +1009,15 @@ impl Editor {
             return;
         }
         let font_changed = next.font != self.appearance.font;
+        let previous_language = self.language;
         self.appearance = next;
         self.language = i18n::resolve_language(
             self.appearance.language_request.as_deref(),
             i18n::system_language(),
         );
+        if self.language != previous_language {
+            self.refresh_find_placeholders(window, cx);
+        }
         if font_changed {
             self.fonts = theme::resolve_fonts(cx, Some(&self.appearance.font));
         }
@@ -948,6 +1251,23 @@ impl Editor {
             return;
         };
         editor.update(cx, |state, cx| state.set_value(text, window, cx));
+        // `set_value` does not emit Change, so a replace of the whole text
+        // (load/reload/reopen/recovery restore) must invalidate the find state
+        // itself: bump the generation so pending background results are stale,
+        // mark matches dirty and clear pending selection/reveal work.
+        let find_state = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .map(|find| (!find.query_text.is_empty(), find.open));
+        if let Some((query_nonempty, open)) = find_state {
+            if let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) {
+                find.invalidate_for_text_change();
+            }
+            if open && query_nonempty {
+                self.schedule_find_recompute(tab_id, window, cx);
+            }
+            cx.notify();
+        }
     }
 
     /// Creates a pristine untitled tab, appends it to the strip and wires its
@@ -989,6 +1309,7 @@ impl Editor {
             large_doc: false,
             wrap_forced_off: false,
             soft_wrap: wrap,
+            find: None,
             _subscriptions: subscriptions,
         });
         id
@@ -1052,6 +1373,25 @@ impl Editor {
         } else {
             self.clear_recovery_sync(tab_id);
         }
+        // A text change invalidates the tab's find matches. The generation is
+        // bumped and pending search/navigation/reveal state is cleared for any
+        // existing find state, even while the panel is closed, so an in-flight
+        // background result or debounce timer can never apply to the old
+        // snapshot. Only an open panel with a non-empty query schedules a new
+        // debounced search; a closed panel refreshes on demand (F3/Shift+F3 or
+        // the next open), so typing never starts a hidden search.
+        let find_state = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .map(|find| (!find.query_text.is_empty(), find.open));
+        if let Some((query_nonempty, panel_open)) = find_state {
+            if let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) {
+                find.invalidate_for_text_change();
+            }
+            if panel_open && query_nonempty {
+                self.schedule_find_recompute(tab_id, window, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -1064,6 +1404,16 @@ impl Editor {
         self.ensure_active_tab_visible(window);
         self.sync_window_title(window);
         self.refocus_editor(window, cx);
+        // Each tab keeps its own find panel state. If the tab being activated
+        // has an open panel with stale matches, refresh them now; focus stays
+        // in the editor as usual.
+        let find_reschedule = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .is_some_and(|find| find.open && find.dirty && !find.query_text.is_empty());
+        if find_reschedule {
+            self.schedule_find_recompute(tab_id, window, cx);
+        }
         cx.notify();
     }
 
@@ -2466,6 +2816,1234 @@ impl Editor {
         }
     }
 
+    // ------------------------------------------------------------ find and replace
+
+    /// Updates the localized placeholders of every per-tab find panel after a
+    /// language change. The editor entities themselves are never recreated.
+    fn refresh_find_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let language = self.language;
+        let find_placeholder = i18n::text(language, Key::Find);
+        let replace_placeholder = i18n::text(language, Key::FindReplace);
+        let entries: Vec<(Entity<InputState>, Entity<InputState>)> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                tab.find
+                    .as_ref()
+                    .map(|find| (find.query.clone(), find.replacement.clone()))
+            })
+            .collect();
+        for (query, replacement) in entries {
+            query.update(cx, |state, cx| {
+                state.set_placeholder(find_placeholder, window, cx);
+            });
+            replacement.update(cx, |state, cx| {
+                state.set_placeholder(replace_placeholder, window, cx);
+            });
+        }
+    }
+
+    /// Creates the tab's find state and input entities on first use.
+    fn ensure_find_state(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab(tab_id).is_none() || self.tab(tab_id).is_some_and(|tab| tab.find.is_some()) {
+            return;
+        }
+        let language = self.language;
+        let query_placeholder = i18n::text(language, Key::Find);
+        let replace_placeholder = i18n::text(language, Key::FindReplace);
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(query_placeholder));
+        let replacement = cx.new(|cx| InputState::new(window, cx).placeholder(replace_placeholder));
+        let query_subscription = cx.subscribe_in(
+            &query,
+            window,
+            move |this, state, event: &InputEvent, window, cx| {
+                this.on_find_input_event(tab_id, FindField::Query, state, event, window, cx);
+            },
+        );
+        let replacement_subscription = cx.subscribe_in(
+            &replacement,
+            window,
+            move |this, state, event: &InputEvent, window, cx| {
+                this.on_find_input_event(tab_id, FindField::Replace, state, event, window, cx);
+            },
+        );
+        let find = FindState {
+            query,
+            replacement,
+            query_text: String::new(),
+            replacement_text: String::new(),
+            options: FindOptions::default(),
+            matches: FindResult::default(),
+            current: None,
+            dirty: false,
+            searching: false,
+            generation: 0,
+            open: false,
+            replace_mode: false,
+            focus_index: 0,
+            anchor_override: None,
+            nav_forward: None,
+            reveal_on_result: false,
+            _subscriptions: vec![query_subscription, replacement_subscription],
+        };
+        if let Some(tab) = self.tab_mut(tab_id) {
+            tab.find = Some(find);
+        }
+    }
+
+    fn on_find_input_event(
+        &mut self,
+        tab_id: TabId,
+        field: FindField,
+        state: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab(tab_id).and_then(|tab| tab.find.as_ref()).is_none() {
+            return;
+        }
+        match event {
+            InputEvent::Change => {
+                // Single-line fields reject tabs and line breaks; apply the
+                // same filter so the stored text always agrees with the field.
+                let raw = state.read(cx).value();
+                let cleaned = find::single_line_field_text(&raw);
+                let mut query_changed = false;
+                {
+                    let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                        return;
+                    };
+                    match field {
+                        FindField::Query => {
+                            if find.query_text != cleaned {
+                                find.query_text = cleaned;
+                                find.dirty = true;
+                                query_changed = true;
+                            }
+                        }
+                        // Editing the replacement text does not affect which
+                        // matches exist; only update the stored replacement.
+                        FindField::Replace => find.replacement_text = cleaned,
+                    }
+                }
+                if query_changed {
+                    self.schedule_find_recompute(tab_id, window, cx);
+                }
+                cx.notify();
+            }
+            InputEvent::PressEnter { shift, .. } => {
+                // Enter in either field moves to the next match; Shift+Enter
+                // moves to the previous one.
+                self.find_navigate(tab_id, !*shift, window, cx);
+            }
+            InputEvent::Focus => {
+                let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                    return;
+                };
+                find.focus_index = find_control_index(find.replace_mode, field.control());
+                cx.notify();
+            }
+            InputEvent::Blur => {}
+        }
+    }
+
+    /// Opens (or refocuses) the active tab's find/replace panel. In replace
+    /// mode both rows are shown; the query field always receives focus with
+    /// its content selected, and a single-line selection from the editor
+    /// prefills the query when it is short enough.
+    fn open_find_panel(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        let tab_id = self.active;
+        if self.tab(tab_id).is_none_or(|tab| tab.load.is_some()) {
+            return;
+        }
+        let was_open = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .is_some_and(|find| find.open);
+        self.ensure_find_state(tab_id, window, cx);
+        // Only prefill when the panel transitions from closed to open; pressing
+        // Ctrl+F/Ctrl+H while it is already open keeps the tab's current query
+        // (the editor selection may just be the previous match).
+        let prefill = if was_open {
+            None
+        } else {
+            let Some(tab) = self.tab(tab_id) else {
+                return;
+            };
+            let state = tab.editor.read(cx);
+            let range = state.selected_range();
+            let selected_bytes = range.end.saturating_sub(range.start);
+            if range.is_empty() || selected_bytes > 1024 {
+                None
+            } else {
+                let selected = state.selected_value().to_string();
+                find::selection_prefill(&selected, 0..selected.len())
+            }
+        };
+        let mut set_query = None;
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            find.open = true;
+            find.replace_mode = replace_mode;
+            find.focus_index = 0;
+            if let Some(prefill) = prefill {
+                find.query_text = prefill.clone();
+                set_query = Some((find.query.clone(), prefill));
+                find.dirty = true;
+            }
+        }
+        let Some(query) = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .map(|find| find.query.clone())
+        else {
+            return;
+        };
+        if let Some((entity, text)) = set_query {
+            entity.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        self.open_menu = None;
+        query.update(cx, |state, cx| {
+            state.focus(window, cx);
+            let len = state.value().len();
+            state.set_selected_range(0..len, cx);
+        });
+        self.schedule_find_recompute(tab_id, window, cx);
+        cx.notify();
+    }
+
+    /// Closes the active tab's find panel without discarding its query,
+    /// replacement, options or matches, and returns focus to the editor.
+    fn close_find_panel(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            if !find.open {
+                return;
+            }
+            find.open = false;
+            find.replace_mode = false;
+            // Preserve the real dirty state: clean matches remain usable by
+            // F3/Shift+F3 without forcing a recompute that would reselect the
+            // current match. Pending background results are still cancelled.
+            find.generation = find.generation.wrapping_add(1);
+            find.searching = false;
+            find.reveal_on_result = false;
+            find.nav_forward = None;
+            find.anchor_override = None;
+        }
+        cx.notify();
+        if self.active == tab_id && self.dialog.is_none() {
+            self.refocus_editor(window, cx);
+        }
+    }
+
+    /// Whether the active tab has an open find panel.
+    fn active_find_open(&self) -> bool {
+        self.active_tab()
+            .and_then(|tab| tab.find.as_ref())
+            .is_some_and(|find| find.open)
+    }
+
+    /// Recomputes matches for the tab's current query after the debounce.
+    /// Small documents search on the UI thread; large documents hand a text
+    /// snapshot to a background worker. Every call bumps the tab's generation,
+    /// so stale timers and stale background results are ignored.
+    fn schedule_find_recompute(
+        &mut self,
+        tab_id: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            find.generation = find.generation.wrapping_add(1);
+            let generation = find.generation;
+            if find.query_text.is_empty() {
+                find.matches = FindResult::default();
+                find.current = None;
+                find.dirty = false;
+                find.searching = false;
+                find.reveal_on_result = false;
+                find.nav_forward = None;
+                find.anchor_override = None;
+                cx.notify();
+                return;
+            }
+            find.dirty = true;
+            find.reveal_on_result = false;
+            find.nav_forward = None;
+            generation
+        };
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(FIND_DEBOUNCE).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let current_generation = this
+                    .tab(tab_id)
+                    .and_then(|tab| tab.find.as_ref())
+                    .map(|find| find.generation);
+                if current_generation != Some(generation) {
+                    return;
+                }
+                let Some(find) = this.tab(tab_id).and_then(|tab| tab.find.as_ref()) else {
+                    return;
+                };
+                if find.query_text.is_empty() {
+                    return;
+                }
+                let text_len = this.tab_text_len(tab_id, cx);
+                if text_len <= FIND_SYNC_THRESHOLD {
+                    let Some((query, options)) = this.tab(tab_id).and_then(|tab| {
+                        tab.find
+                            .as_ref()
+                            .map(|find| (find.query_text.clone(), find.options))
+                    }) else {
+                        return;
+                    };
+                    let text = this.tab_text(tab_id, cx);
+                    let result = find::find_all(&text, &query, options);
+                    this.apply_find_result(tab_id, generation, result, None, window, cx);
+                } else {
+                    this.start_background_find(tab_id, generation, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Spawns a background literal search for a large document and applies
+    /// its result on the UI thread if the tab and generation still match.
+    fn start_background_find(
+        &mut self,
+        tab_id: TabId,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((query, options)) = self.tab(tab_id).and_then(|tab| {
+            tab.find
+                .as_ref()
+                .map(|find| (find.query_text.clone(), find.options))
+        }) else {
+            return;
+        };
+        if query.is_empty() {
+            return;
+        }
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            if find.generation != generation {
+                return;
+            }
+            find.searching = true;
+            find.dirty = true;
+        }
+        let text = self.tab_text(tab_id, cx);
+        cx.notify();
+        let job = cx.background_spawn(async move { find::find_all(&text, &query, options) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.apply_find_result(tab_id, generation, result, None, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Recomputes matches synchronously on the UI thread (small documents) and
+    /// selects the nearest match in `forward` direction.
+    fn find_recompute_sync(
+        &mut self,
+        tab_id: TabId,
+        forward: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((query, options)) = self.tab(tab_id).and_then(|tab| {
+            tab.find
+                .as_ref()
+                .map(|find| (find.query_text.clone(), find.options))
+        }) else {
+            return;
+        };
+        if query.is_empty() {
+            return;
+        }
+        let generation = {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            find.generation = find.generation.wrapping_add(1);
+            find.generation
+        };
+        let text = self.tab_text(tab_id, cx);
+        let result = find::find_all(&text, &query, options);
+        self.apply_find_result(tab_id, generation, result, Some(forward), window, cx);
+    }
+
+    /// Cancels any pending debounce and starts a background search immediately
+    /// for a navigation request (F3/Shift+F3) on a large document.
+    fn find_start_background_now(
+        &mut self,
+        tab_id: TabId,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            if find.query_text.is_empty() {
+                return;
+            }
+            find.generation = find.generation.wrapping_add(1);
+            find.nav_forward = Some(forward);
+            find.reveal_on_result = true;
+            find.dirty = true;
+            find.generation
+        };
+        self.start_background_find(tab_id, generation, window, cx);
+    }
+
+    /// Applies a finished search result if it is still current.
+    ///
+    /// Selection target rules:
+    /// - Navigation recomputes (explicit `direction` for small documents, or
+    ///   `nav_forward` for large F3/Shift+F3) choose relative to the previous
+    ///   current match: forward = first match starting at/after its end
+    ///   (wrap), backward = last match ending at/before its start (wrap). With
+    ///   no previous match they fall back to the caret anchor.
+    /// - Other scans with `anchor_override` (after Replace one) choose the
+    ///   first match starting at/after the anchor (wrap).
+    /// - Other refreshes stay near the previous match start (or caret).
+    ///
+    /// Selection/reveal happens for navigation requests or while focus is in
+    /// the find panel; a refresh triggered while the user types in the editor
+    /// only updates matches and counter and never moves the caret/selection.
+    fn apply_find_result(
+        &mut self,
+        tab_id: TabId,
+        generation: u64,
+        result: FindResult,
+        direction: Option<bool>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let find_focus_focused = self.find_focus.is_focused(window);
+        let Some((editor, current, reveal)) = self.tab(tab_id).and_then(|tab| {
+            let find = tab.find.as_ref()?;
+            if find.generation != generation {
+                return None;
+            }
+            let editor = tab.editor.clone();
+            let previous = find
+                .current
+                .and_then(|index| find.matches.ranges.get(index))
+                .copied();
+            let navigating = direction.is_some() || find.nav_forward.is_some();
+            let cursor = editor.read(cx).selected_range().start;
+            let current = if navigating {
+                let forward = direction.or(find.nav_forward).unwrap_or(true);
+                find::navigation_target_index(&result.ranges, previous, cursor, forward)
+            } else if let Some(anchor) = find.anchor_override {
+                find::first_at_or_after(&result.ranges, anchor)
+            } else {
+                let base = previous.map(|range| range.start).unwrap_or(cursor);
+                find::nearest_index(&result.ranges, base, true)
+            };
+            let panel_focused = find_focus_focused
+                || find.query.read(cx).focus_handle(cx).is_focused(window)
+                || find
+                    .replacement
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+            // A navigation recompute always selects; an automatic refresh while
+            // the panel is open selects only when focus is in the panel
+            // (query/replacement fields or a virtual control), never while the
+            // user types in the editor.
+            let reveal =
+                direction.is_some() || find.reveal_on_result || (find.open && panel_focused);
+            Some((editor, current, reveal))
+        }) else {
+            return;
+        };
+        let selected = current.and_then(|index| result.ranges.get(index).copied());
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            if find.generation != generation {
+                return;
+            }
+            find.matches = result;
+            find.current = current;
+            find.dirty = false;
+            find.searching = false;
+            find.anchor_override = None;
+            find.nav_forward = None;
+            find.reveal_on_result = false;
+        }
+        if reveal && let Some(range) = selected {
+            Self::select_and_reveal_match(&editor, range, cx);
+        }
+        cx.notify();
+    }
+
+    /// Selects a match in the editor without focusing it and scrolls it into
+    /// view with one row of clearance.
+    ///
+    /// The viewport is computed in display rows (soft-wrapped rows) directly
+    /// from the scroll offset, line height and text viewport height. The
+    /// engine's `visible_row_range()` is a padded buffer-line prefetch range,
+    /// so mapping it would overestimate the viewport on wrapped documents and
+    /// could skip the scroll entirely.
+    fn select_and_reveal_match(
+        editor: &Entity<TextareaState>,
+        range: MatchRange,
+        cx: &mut Context<Self>,
+    ) {
+        editor.update(cx, |state, cx| {
+            state.set_selected_range(range.start..range.end, cx);
+            let view = {
+                let display_map = state.display_map();
+                let target_row = display_map.offset_to_display_row(range.start, false);
+                let total_rows = display_map.display_row_count();
+                let line_height = state
+                    .line_height()
+                    .map(|height| f64::from(f32::from(height)));
+                let viewport_height = state
+                    .text_bounds()
+                    .map(|bounds| f64::from(f32::from(bounds.size.height)))
+                    .unwrap_or_else(|| f64::from(f32::from(state.input_bounds().size.height)));
+                let scroll_y = state.scroll_y_f64();
+                (
+                    target_row,
+                    total_rows,
+                    line_height,
+                    viewport_height,
+                    scroll_y,
+                )
+            };
+            let (target_row, total_rows, Some(line_height), viewport_height, scroll_y) = view
+            else {
+                return;
+            };
+            let span = find::display_viewport(scroll_y, viewport_height, line_height, total_rows);
+            if let Some(new_y) = find::reveal_scroll(
+                scroll_y,
+                span.start,
+                span.end,
+                target_row,
+                line_height,
+                FIND_REVEAL_MARGIN_ROWS,
+            ) {
+                state.set_scroll_y_f64(new_y, cx);
+            }
+        });
+    }
+
+    /// Moves to the next/previous match with wrap-around, refreshing stale
+    /// matches first. Does nothing for an empty query; large-document searches
+    /// finish asynchronously and select the match when they arrive.
+    fn find_navigate(
+        &mut self,
+        tab_id: TabId,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        if self.tab(tab_id).is_none_or(|tab| tab.load.is_some()) {
+            return;
+        }
+        let Some((query_empty, dirty, searching)) = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .map(|find| (find.query_text.is_empty(), find.dirty, find.searching))
+        else {
+            return;
+        };
+        if query_empty || searching {
+            return;
+        }
+        if dirty {
+            if self.tab_text_len(tab_id, cx) <= FIND_SYNC_THRESHOLD {
+                self.find_recompute_sync(tab_id, forward, window, cx);
+            } else {
+                self.find_start_background_now(tab_id, forward, window, cx);
+            }
+            return;
+        }
+        let Some((len, current)) = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .map(|find| (find.matches.ranges.len(), find.current))
+        else {
+            return;
+        };
+        let Some(index) = find::next_index(current, len, forward) else {
+            return;
+        };
+        let range = {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            find.current = Some(index);
+            find.matches.ranges.get(index).copied()
+        };
+        let Some(editor) = self.tab(tab_id).map(|tab| tab.editor.clone()) else {
+            return;
+        };
+        if let Some(range) = range {
+            Self::select_and_reveal_match(&editor, range, cx);
+        }
+        cx.notify();
+    }
+
+    /// F3/Shift+F3 and Edit menu Find Next/Previous: navigate the tab's last
+    /// query, or open the Find panel focused on the query when none exists.
+    fn find_next_or_open(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        let tab_id = self.active;
+        if self.tab(tab_id).is_none_or(|tab| tab.load.is_some()) {
+            return;
+        }
+        let has_query = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .is_some_and(|find| !find.query_text.is_empty());
+        if !has_query {
+            self.open_find_panel(false, window, cx);
+            return;
+        }
+        self.find_navigate(tab_id, forward, window, cx);
+    }
+
+    /// Focuses one of the panel's text fields and records it as the virtual
+    /// focus position.
+    fn focus_find_field(
+        &mut self,
+        tab_id: TabId,
+        field: FindField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((entity, replace_mode)) = self.tab(tab_id).and_then(|tab| {
+            tab.find.as_ref().map(|find| {
+                let entity = match field {
+                    FindField::Query => find.query.clone(),
+                    FindField::Replace => find.replacement.clone(),
+                };
+                (entity, find.replace_mode)
+            })
+        }) else {
+            return;
+        };
+        entity.update(cx, |state, cx| state.focus(window, cx));
+        if let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) {
+            find.focus_index = find_control_index(replace_mode, field.control());
+        }
+        cx.notify();
+    }
+
+    /// Gives virtual focus to a non-input panel control (mouse click or
+    /// keyboard Tab). Input fields are focused through [`Self::focus_find_field`].
+    fn focus_find_control(
+        &mut self,
+        tab_id: TabId,
+        control: FindControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = find_control_field(control) {
+            self.focus_find_field(tab_id, field, window, cx);
+            return;
+        }
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            if !find.open {
+                return;
+            }
+            find.focus_index = find_control_index(find.replace_mode, control);
+        }
+        window.focus(&self.find_focus, cx);
+        cx.notify();
+    }
+
+    /// Moves the panel's virtual focus one stop forward or backward (wrapping)
+    /// and focuses the target field or the panel focus sink.
+    fn find_focus_move(
+        &mut self,
+        tab_id: TabId,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((replace_mode, focus_index, open, query_empty, searching, total)) = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .map(|find| {
+                (
+                    find.replace_mode,
+                    find.focus_index,
+                    find.open,
+                    find.query_text.is_empty(),
+                    find.searching,
+                    find.matches.total,
+                )
+            })
+        else {
+            return;
+        };
+        if !open {
+            return;
+        }
+        let controls = find_controls(replace_mode);
+        let actions_allowed = self.can_use_document_actions();
+        let order: Vec<usize> = (0..controls.len()).collect();
+        let next = next_enabled_control(&order, focus_index, forward, |index| {
+            controls.get(index).is_some_and(|control| {
+                find_control_enabled(*control, query_empty, searching, total, actions_allowed)
+            })
+        });
+        let Some(control) = controls.get(next).copied() else {
+            return;
+        };
+        if let Some(field) = find_control_field(control) {
+            self.focus_find_field(tab_id, field, window, cx);
+            return;
+        }
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            find.focus_index = next;
+        }
+        window.focus(&self.find_focus, cx);
+        cx.notify();
+    }
+
+    /// Toggles Match case or Whole word and re-runs the search.
+    fn toggle_find_option(
+        &mut self,
+        tab_id: TabId,
+        control: FindControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            if !find.open {
+                return;
+            }
+            match control {
+                FindControl::MatchCase => {
+                    find.options.case_sensitive = !find.options.case_sensitive
+                }
+                FindControl::WholeWord => find.options.whole_word = !find.options.whole_word,
+                _ => return,
+            }
+            find.dirty = true;
+        }
+        self.schedule_find_recompute(tab_id, window, cx);
+        cx.notify();
+    }
+
+    /// Enter/Space on the virtually focused non-input control.
+    /// Up/Down on the virtual panel focus: both toggle the focused Match case
+    /// or Whole word control; any other focus position is a no-op. (Designer
+    /// spec: Up/Down changes toggles.)
+    fn find_toggle_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        let tab_id = self.active;
+        let Some((open, replace_mode, focus_index, query_empty, total, searching)) = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .map(|find| {
+                (
+                    find.open,
+                    find.replace_mode,
+                    find.focus_index,
+                    find.query_text.is_empty(),
+                    find.matches.total,
+                    find.searching,
+                )
+            })
+        else {
+            return;
+        };
+        if !open {
+            return;
+        }
+        let Some(control) = find_controls(replace_mode).get(focus_index).copied() else {
+            return;
+        };
+        if !matches!(control, FindControl::MatchCase | FindControl::WholeWord) {
+            return;
+        }
+        if !find_control_enabled(
+            control,
+            query_empty,
+            searching,
+            total,
+            self.can_use_document_actions(),
+        ) {
+            return;
+        }
+        self.toggle_find_option(tab_id, control, window, cx);
+    }
+
+    fn find_activate_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        let tab_id = self.active;
+        let Some((open, replace_mode, focus_index, query_empty, total, searching)) = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .map(|find| {
+                (
+                    find.open,
+                    find.replace_mode,
+                    find.focus_index,
+                    find.query_text.is_empty(),
+                    find.matches.total,
+                    find.searching,
+                )
+            })
+        else {
+            return;
+        };
+        if !open {
+            return;
+        }
+        let Some(control) = find_controls(replace_mode).get(focus_index).copied() else {
+            return;
+        };
+        let enabled = find_control_enabled(
+            control,
+            query_empty,
+            searching,
+            total,
+            self.can_use_document_actions(),
+        );
+        match control {
+            FindControl::Query | FindControl::ReplaceField => {
+                if let Some(field) = find_control_field(control) {
+                    self.focus_find_field(tab_id, field, window, cx);
+                }
+            }
+            FindControl::MatchCase | FindControl::WholeWord => {
+                self.toggle_find_option(tab_id, control, window, cx);
+            }
+            FindControl::Prev => {
+                if enabled {
+                    self.find_navigate(tab_id, false, window, cx);
+                }
+            }
+            FindControl::Next => {
+                if enabled {
+                    self.find_navigate(tab_id, true, window, cx);
+                }
+            }
+            FindControl::ReplaceOne => {
+                if enabled {
+                    self.find_replace_one(window, cx);
+                }
+            }
+            FindControl::ReplaceAll => {
+                if enabled {
+                    self.open_replace_all_dialog(window, cx);
+                }
+            }
+            FindControl::Close => self.close_find_panel(tab_id, window, cx),
+        }
+    }
+
+    /// Replaces the current match in the active tab and leaves the next match
+    /// selected once the text-change search settles.
+    ///
+    /// Fast path: when cached matches are clean (`!dirty && !searching`) and
+    /// the chosen range still matches the current text, the cached ranges are
+    /// reused without a full scan. Otherwise a fresh synchronous scan runs and
+    /// first bumps the generation and clears `searching`, so any pending
+    /// debounce timer or background search is invalidated. That fresh scan
+    /// (like Replace All's count and plan) runs on the UI thread, so on large
+    /// documents in a dirty/searching state it can pause for a scan duration;
+    /// this is a documented M4 limitation. The advance anchor (just past the
+    /// inserted replacement) is restored in a deferred effect queued after the
+    /// Change event's text-change invalidation, so Replace advances even when
+    /// the replacement itself contains the query.
+    fn find_replace_one(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        let tab_id = self.active;
+        if self.tab(tab_id).is_none_or(|tab| tab.load.is_some()) {
+            return;
+        }
+        let Some((query, replacement, options, old_range, anchor_override, clean)) =
+            self.tab(tab_id).and_then(|tab| {
+                tab.find.as_ref().map(|find| {
+                    let old_range = find
+                        .current
+                        .and_then(|index| find.matches.ranges.get(index))
+                        .copied();
+                    (
+                        find.query_text.clone(),
+                        find.replacement_text.clone(),
+                        find.options,
+                        old_range,
+                        find.anchor_override,
+                        !find.dirty && !find.searching,
+                    )
+                })
+            })
+        else {
+            return;
+        };
+        if query.is_empty() {
+            return;
+        }
+        let Some(editor) = self.tab(tab_id).map(|tab| tab.editor.clone()) else {
+            return;
+        };
+        let cursor = editor.read(cx).selected_range().start;
+        // Clean and empty: there is nothing to replace and no stale scan.
+        if clean
+            && self
+                .tab(tab_id)
+                .and_then(|tab| tab.find.as_ref())
+                .is_some_and(|find| find.matches.ranges.is_empty())
+        {
+            return;
+        }
+        let text = self.tab_text(tab_id, cx);
+        let mut cached_target = None;
+        if clean {
+            cached_target = self.tab(tab_id).and_then(|tab| {
+                let find = tab.find.as_ref()?;
+                let index = find::replace_target_index(
+                    &find.matches.ranges,
+                    anchor_override,
+                    old_range,
+                    cursor,
+                )?;
+                let range = find.matches.ranges.get(index).copied()?;
+                find::cached_match_is_valid(&text, range, &query, options).then_some((index, range))
+            });
+        }
+        let (fresh_matches, index, range) = if let Some((index, range)) = cached_target {
+            (None, index, range)
+        } else {
+            // Fresh synchronous scan: invalidate pending debounce timers and
+            // background results before scanning.
+            {
+                let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                    return;
+                };
+                find.begin_sync_scan();
+            }
+            let fresh = find::find_all(&text, &query, options);
+            if fresh.ranges.is_empty() {
+                if let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) {
+                    find.matches = fresh;
+                    find.current = None;
+                    find.dirty = false;
+                    find.searching = false;
+                    find.anchor_override = None;
+                }
+                cx.notify();
+                return;
+            }
+            let index =
+                find::replace_target_index(&fresh.ranges, anchor_override, old_range, cursor)
+                    .unwrap_or(0);
+            let range = fresh.ranges[index];
+            (Some(fresh), index, range)
+        };
+        let anchor = range.start.saturating_add(replacement.len());
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            if let Some(fresh) = fresh_matches {
+                find.matches = fresh;
+            }
+            find.current = Some(index);
+            find.dirty = false;
+            find.searching = false;
+            find.anchor_override = None;
+        }
+        editor.update(cx, |state, cx| {
+            state.set_selected_range(range.start..range.end, cx);
+            state.replace(replacement, window, cx);
+        });
+        // `replace` queues InputEvent::Change; when it flushes, on_tab_change
+        // invalidates the find state (bumping the generation and clearing
+        // anchor_override). Restore the advance anchor in a deferred effect
+        // queued after that Change event so the next recompute or fresh scan
+        // continues just past the inserted replacement.
+        cx.defer_in(window, move |this, _window, cx| {
+            if let Some(find) = this.tab_mut(tab_id).and_then(|tab| tab.find.as_mut())
+                && find.open
+                && !find.query_text.is_empty()
+            {
+                find.anchor_override = Some(anchor);
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Opens the Replace All confirmation with a fresh match count. Does
+    /// nothing when the query is empty or nothing matches.
+    ///
+    /// The count scan is synchronous on the UI thread and bumps the generation
+    /// with `searching` cleared first, invalidating any pending debounce timer
+    /// or background search. On large documents this count scan (and the plan
+    /// scan on confirmation) still runs synchronously; that is a documented
+    /// limitation of M4.
+    fn open_replace_all_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        let tab_id = self.active;
+        if self.tab(tab_id).is_none_or(|tab| tab.load.is_some()) {
+            return;
+        }
+        let Some((query, replacement, options, old_range)) = self.tab(tab_id).and_then(|tab| {
+            tab.find.as_ref().map(|find| {
+                let old_range = find
+                    .current
+                    .and_then(|index| find.matches.ranges.get(index))
+                    .copied();
+                (
+                    find.query_text.clone(),
+                    find.replacement_text.clone(),
+                    find.options,
+                    old_range,
+                )
+            })
+        }) else {
+            return;
+        };
+        if query.is_empty() {
+            return;
+        }
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            find.begin_sync_scan();
+        }
+        let text = self.tab_text(tab_id, cx);
+        let fresh = find::find_all(&text, &query, options);
+        if fresh.total == 0 {
+            if let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) {
+                find.matches = fresh;
+                find.current = None;
+                find.dirty = false;
+                find.searching = false;
+                find.anchor_override = None;
+            }
+            cx.notify();
+            return;
+        }
+        let current = old_range
+            .and_then(|old| {
+                fresh
+                    .ranges
+                    .iter()
+                    .position(|range| *range == old)
+                    .or_else(|| find::first_at_or_after(&fresh.ranges, old.start))
+            })
+            .or_else(|| {
+                let anchor = self
+                    .tab(tab_id)
+                    .map(|tab| tab.editor.read(cx).selected_range().start)
+                    .unwrap_or(0);
+                find::nearest_index(&fresh.ranges, anchor, true)
+            });
+        let count = fresh.total;
+        if let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) {
+            find.matches = fresh;
+            find.current = current;
+            find.dirty = false;
+            find.searching = false;
+            find.anchor_override = None;
+        }
+        self.open_dialog(
+            Dialog::ReplaceAll {
+                tab: tab_id,
+                query,
+                replacement,
+                options,
+                count,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Cancel/Escape on the Replace All confirmation: closes the dialog, keeps
+    /// the panel open and returns focus to its replacement (or query) field.
+    fn cancel_replace_all_dialog(
+        &mut self,
+        tab_id: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(&self.dialog, Some(Dialog::ReplaceAll { tab, .. }) if *tab == tab_id) {
+            return;
+        }
+        self.dialog = None;
+        self.open_menu = None;
+        let replace_mode = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .is_some_and(|find| find.replace_mode);
+        if self.tab(tab_id).and_then(|tab| tab.find.as_ref()).is_some() {
+            let field = if replace_mode {
+                FindField::Replace
+            } else {
+                FindField::Query
+            };
+            self.focus_find_field(tab_id, field, window, cx);
+        } else {
+            self.refocus_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Confirms Replace All: recomputes the replacement plan on the current
+    /// text, applies it in one engine call (one undo step), restores the
+    /// selection and scroll position best-effort, and returns focus to the
+    /// panel's replacement field. Only the dialog's tab is touched.
+    ///
+    /// The plan scan is synchronous on the UI thread; it bumps the generation
+    /// and clears `searching` before scanning so pending timers/background
+    /// searches are invalidated. Large documents still build the replacement
+    /// plan synchronously here (documented M4 limitation; no background
+    /// replace).
+    fn replace_all_confirm(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::ReplaceAll {
+            tab,
+            query,
+            replacement,
+            options,
+            ..
+        }) = self.dialog.clone()
+        else {
+            return;
+        };
+        if tab != tab_id {
+            return;
+        }
+        if self.active != tab_id || self.tab(tab_id).is_none_or(|tab| tab.load.is_some()) {
+            // Only the active tab may be changed; an unexpected tab switch
+            // simply closes the dialog without touching any document.
+            self.dialog = None;
+            self.open_menu = None;
+            self.refocus_editor(window, cx);
+            cx.notify();
+            return;
+        }
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            find.begin_sync_scan();
+        }
+        let text = self.tab_text(tab_id, cx);
+        let (new_text, count) = find::replace_all_plan(&text, &query, &replacement, options);
+        if count == 0 {
+            if let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) {
+                find.dirty = true;
+            }
+            self.cancel_replace_all_dialog(tab_id, window, cx);
+            if self
+                .tab(tab_id)
+                .and_then(|tab| tab.find.as_ref())
+                .is_some_and(|find| find.open && !find.query_text.is_empty())
+            {
+                self.schedule_find_recompute(tab_id, window, cx);
+            }
+            return;
+        }
+        let Some(editor) = self.tab(tab_id).map(|tab| tab.editor.clone()) else {
+            return;
+        };
+        let (saved_range, saved_reversed, saved_scroll) = {
+            let state = editor.read(cx);
+            let (range, reversed) = state
+                .selections()
+                .into_iter()
+                .next()
+                .unwrap_or((0..0, false));
+            (range, reversed, state.scroll_y_f64())
+        };
+        let clamped = find::clamp_range_to_text(&new_text, saved_range);
+        let reversed = saved_reversed && clamped.start < clamped.end;
+        self.dialog = None;
+        self.open_menu = None;
+        {
+            let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) else {
+                return;
+            };
+            find.begin_sync_scan();
+            find.matches = FindResult::default();
+            find.current = None;
+            find.dirty = true;
+            find.searching = false;
+            find.anchor_override = None;
+        }
+        // `replace_all` is one atomic engine edit and emits Change; the
+        // subscription invalidates the find state again, schedules recovery
+        // and schedules a fresh find pass. While the panel is open the restored
+        // selection start (clamped.start) anchors the follow-up current match.
+        editor.update(cx, |state, cx| {
+            state.replace_all(new_text, window, cx);
+            state.set_selected_range_with_direction(clamped, reversed, cx);
+            state.set_scroll_y_f64(saved_scroll, cx);
+        });
+        let replace_mode = self
+            .tab(tab_id)
+            .and_then(|tab| tab.find.as_ref())
+            .is_some_and(|find| find.replace_mode);
+        let field = if replace_mode {
+            FindField::Replace
+        } else {
+            FindField::Query
+        };
+        self.focus_find_field(tab_id, field, window, cx);
+        cx.notify();
+    }
+
     // ------------------------------------------------------------ basic helpers
 
     fn can_use_document_actions(&self) -> bool {
@@ -3608,6 +5186,7 @@ impl Editor {
             Some(Dialog::ConvertConfirm { tab, target, .. }) => {
                 self.convert_confirm_save(tab, target, window, cx)
             }
+            Some(Dialog::ReplaceAll { tab, .. }) => self.replace_all_confirm(tab, window, cx),
             Some(Dialog::Unrepresentable { .. }) => self.close_dialog(window, cx),
             #[cfg(windows)]
             Some(Dialog::TextDefaults) => self.close_dialog(window, cx),
@@ -3633,6 +5212,9 @@ impl Editor {
                 from_chooser,
             }) => {
                 self.convert_confirm_cancel(tab, target, from_chooser, window, cx);
+            }
+            Some(Dialog::ReplaceAll { tab, .. }) => {
+                self.cancel_replace_all_dialog(tab, window, cx);
             }
             Some(Dialog::Unrepresentable { .. }) => self.close_dialog(window, cx),
             _ => self.cancel_dialog(window, cx),
@@ -3734,8 +5316,89 @@ impl Editor {
     }
 
     fn on_dismiss_menu(&mut self, _: &DismissMenu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.is_none() {
+        if self.dialog.is_some() {
+            return;
+        }
+        if self.open_menu.is_some() {
             self.dismiss_menu(window, cx);
+            return;
+        }
+        // Escape with the find panel open (editor, field or panel control
+        // focused) closes the panel and returns focus to the editor.
+        if self.active_find_open() {
+            let active = self.active;
+            self.close_find_panel(active, window, cx);
+        }
+    }
+
+    fn on_open_find(&mut self, _: &OpenFind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use_document_actions() {
+            self.open_find_panel(false, window, cx);
+        }
+    }
+
+    fn on_open_replace(&mut self, _: &OpenReplace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use_document_actions() {
+            self.open_find_panel(true, window, cx);
+        }
+    }
+
+    fn on_find_next(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use_document_actions() {
+            self.find_next_or_open(true, window, cx);
+        }
+    }
+
+    fn on_find_previous(&mut self, _: &FindPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use_document_actions() {
+            self.find_next_or_open(false, window, cx);
+        }
+    }
+
+    fn on_find_focus_next(
+        &mut self,
+        _: &FindFocusNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_use_document_actions() {
+            let active = self.active;
+            self.find_focus_move(active, true, window, cx);
+        }
+    }
+
+    fn on_find_focus_previous(
+        &mut self,
+        _: &FindFocusPrevious,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_use_document_actions() {
+            let active = self.active;
+            self.find_focus_move(active, false, window, cx);
+        }
+    }
+
+    fn on_find_activate(&mut self, _: &FindActivate, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use_document_actions() && self.find_focus.is_focused(window) {
+            self.find_activate_focused(window, cx);
+        }
+    }
+
+    fn on_find_toggle_up(&mut self, _: &FindToggleUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use_document_actions() && self.find_focus.is_focused(window) {
+            self.find_toggle_focused(window, cx);
+        }
+    }
+
+    fn on_find_toggle_down(
+        &mut self,
+        _: &FindToggleDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_use_document_actions() && self.find_focus.is_focused(window) {
+            self.find_toggle_focused(window, cx);
         }
     }
 
@@ -3788,6 +5451,10 @@ impl Editor {
             MenuAction::EditSelectAll => {
                 self.dispatch_editor_action(Box::new(SelectAll), window, cx);
             }
+            MenuAction::EditFind => self.open_find_panel(false, window, cx),
+            MenuAction::EditFindNext => self.find_next_or_open(true, window, cx),
+            MenuAction::EditFindPrevious => self.find_next_or_open(false, window, cx),
+            MenuAction::EditReplace => self.open_find_panel(true, window, cx),
             MenuAction::ToggleWordWrap => self.toggle_word_wrap(window, cx),
             MenuAction::AppearanceFollowRustyFiles => {
                 self.set_appearance_option(AppearanceMode::FollowRustyFiles, None, window, cx)
@@ -3953,6 +5620,27 @@ impl Editor {
                     i18n::text(l, Key::ItemSelectAll),
                     Some("Ctrl+A"),
                     MenuAction::EditSelectAll,
+                ),
+                MenuRow::Separator,
+                item(
+                    i18n::text(l, Key::ItemFind),
+                    Some("Ctrl+F"),
+                    MenuAction::EditFind,
+                ),
+                item(
+                    i18n::text(l, Key::ItemFindNext),
+                    Some("F3"),
+                    MenuAction::EditFindNext,
+                ),
+                item(
+                    i18n::text(l, Key::ItemFindPrevious),
+                    Some("Shift+F3"),
+                    MenuAction::EditFindPrevious,
+                ),
+                item(
+                    i18n::text(l, Key::ItemReplace),
+                    Some("Ctrl+H"),
+                    MenuAction::EditReplace,
                 ),
             ],
             MenuKind::View => vec![MenuRow::Item {
@@ -4251,5 +5939,142 @@ mod tests {
         for encoding in TextEncoding::SAVE_CHOICES {
             assert_eq!(save_mode_initial(*encoding), *encoding);
         }
+    }
+
+    #[test]
+    fn find_focus_order_matches_find_and_replace_modes() {
+        assert_eq!(
+            FIND_MODE_CONTROLS,
+            [
+                FindControl::Query,
+                FindControl::MatchCase,
+                FindControl::WholeWord,
+                FindControl::Prev,
+                FindControl::Next,
+                FindControl::Close,
+            ]
+        );
+        assert_eq!(
+            REPLACE_MODE_CONTROLS,
+            [
+                FindControl::Query,
+                FindControl::ReplaceField,
+                FindControl::MatchCase,
+                FindControl::WholeWord,
+                FindControl::Prev,
+                FindControl::Next,
+                FindControl::ReplaceOne,
+                FindControl::ReplaceAll,
+                FindControl::Close,
+            ]
+        );
+        assert_eq!(find_controls(false), &FIND_MODE_CONTROLS[..]);
+        assert_eq!(find_controls(true), &REPLACE_MODE_CONTROLS[..]);
+        assert_eq!(find_control_index(false, FindControl::Close), 5);
+        assert_eq!(find_control_index(true, FindControl::Close), 8);
+        assert_eq!(find_control_index(true, FindControl::ReplaceField), 1);
+        // Replace-only controls are absent in find mode and fall back to 0.
+        assert_eq!(find_control_index(false, FindControl::ReplaceField), 0);
+        assert_eq!(find_control_index(false, FindControl::ReplaceOne), 0);
+        assert_eq!(
+            find_control_field(FindControl::Query),
+            Some(FindField::Query)
+        );
+        assert_eq!(
+            find_control_field(FindControl::ReplaceField),
+            Some(FindField::Replace)
+        );
+        for control in [
+            FindControl::MatchCase,
+            FindControl::WholeWord,
+            FindControl::Prev,
+            FindControl::Next,
+            FindControl::ReplaceOne,
+            FindControl::ReplaceAll,
+            FindControl::Close,
+        ] {
+            assert_eq!(find_control_field(control), None);
+        }
+    }
+
+    #[test]
+    fn find_focus_step_wraps_and_clamps() {
+        assert_eq!(find_focus_step(0, 6, true), 1);
+        assert_eq!(find_focus_step(5, 6, true), 0);
+        assert_eq!(find_focus_step(0, 6, false), 5);
+        assert_eq!(find_focus_step(5, 6, false), 4);
+        assert_eq!(find_focus_step(9, 3, true), 0);
+        assert_eq!(find_focus_step(9, 3, false), 1);
+        assert_eq!(find_focus_step(0, 0, true), 0);
+        assert_eq!(find_focus_step(3, 0, false), 0);
+    }
+
+    #[test]
+    fn find_thresholds_match_documented_values() {
+        assert_eq!(FIND_DEBOUNCE, Duration::from_millis(120));
+        assert_eq!(FIND_SYNC_THRESHOLD, 2 * 1024 * 1024);
+        assert_eq!(FIND_REVEAL_MARGIN_ROWS, 1);
+    }
+
+    #[test]
+    fn find_control_enabled_rules_match_buttons_and_focus_skip() {
+        let allowed = true;
+        for control in [
+            FindControl::Query,
+            FindControl::ReplaceField,
+            FindControl::MatchCase,
+            FindControl::WholeWord,
+            FindControl::Close,
+        ] {
+            assert!(find_control_enabled(control, true, true, 0, allowed));
+            assert!(find_control_enabled(control, false, false, 5, allowed));
+        }
+        for control in [
+            FindControl::Prev,
+            FindControl::Next,
+            FindControl::ReplaceOne,
+            FindControl::ReplaceAll,
+        ] {
+            assert!(!find_control_enabled(control, true, false, 5, allowed));
+            assert!(!find_control_enabled(control, false, true, 5, allowed));
+            assert!(!find_control_enabled(control, false, false, 0, allowed));
+            assert!(!find_control_enabled(control, false, false, 5, false));
+            assert!(find_control_enabled(control, false, false, 5, allowed));
+        }
+    }
+
+    #[test]
+    fn next_enabled_control_wraps_and_skips_disabled_indices() {
+        let order = [0usize, 1, 2, 3, 4, 5];
+        // Find mode with Prev(3)/Next(4) disabled:
+        // Query(0) -> MatchCase(1) -> WholeWord(2) -> Close(5) -> Query(0).
+        let enabled = |index: usize| !matches!(index, 3 | 4);
+        assert_eq!(next_enabled_control(&order, 0, true, enabled), 1);
+        assert_eq!(next_enabled_control(&order, 2, true, enabled), 5);
+        assert_eq!(next_enabled_control(&order, 5, true, enabled), 0);
+        assert_eq!(next_enabled_control(&order, 0, false, enabled), 5);
+        assert_eq!(next_enabled_control(&order, 5, false, enabled), 2);
+        assert_eq!(next_enabled_control(&order, 2, false, enabled), 1);
+        // Starting on a disabled index moves to the next enabled one.
+        assert_eq!(next_enabled_control(&order, 3, true, enabled), 5);
+        assert_eq!(next_enabled_control(&order, 3, false, enabled), 2);
+        // Replace mode with ReplaceOne(6)/ReplaceAll(7) disabled skips from
+        // Next(5) to Close(8) forward and back to Next(5) backward.
+        let replace_order = [0usize, 1, 2, 3, 4, 5, 6, 7, 8];
+        let replace_enabled = |index: usize| !matches!(index, 6 | 7);
+        assert_eq!(
+            next_enabled_control(&replace_order, 5, true, replace_enabled),
+            8
+        );
+        assert_eq!(
+            next_enabled_control(&replace_order, 8, false, replace_enabled),
+            5
+        );
+        // Current not in order: scan from the beginning or the end.
+        assert_eq!(next_enabled_control(&order, 99, true, enabled), 0);
+        assert_eq!(next_enabled_control(&order, 99, false, enabled), 5);
+        // Nothing enabled or empty order leaves current unchanged.
+        assert_eq!(next_enabled_control(&order, 2, true, |_| false), 2);
+        assert_eq!(next_enabled_control(&[], 4, true, |_| true), 4);
     }
 }

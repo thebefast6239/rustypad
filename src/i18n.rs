@@ -108,6 +108,14 @@ pub enum Key {
     ItemPaste,
     /// Select all menu item.
     ItemSelectAll,
+    /// Find menu item.
+    ItemFind,
+    /// Find Next menu item.
+    ItemFindNext,
+    /// Find Previous menu item.
+    ItemFindPrevious,
+    /// Replace menu item.
+    ItemReplace,
     /// Word wrap menu item.
     ItemWordWrap,
     /// About menu item.
@@ -266,6 +274,22 @@ pub enum Key {
     LoadingCancelling,
     /// Status bar notice when word wrap is forced off for a long line.
     StatusLongLineWrapOff,
+    /// Find field placeholder.
+    Find,
+    /// Replace field placeholder.
+    FindReplace,
+    /// Replace All button.
+    FindReplaceAll,
+    /// Match case toggle label.
+    FindMatchCase,
+    /// Whole word toggle label.
+    FindWholeWord,
+    /// Find counter when nothing matches.
+    FindNoMatches,
+    /// Find counter while a background search is running.
+    FindSearching,
+    /// Replace All confirmation dialog title.
+    ReplaceAllTitle,
 }
 
 impl Key {
@@ -289,6 +313,10 @@ impl Key {
         Key::ItemCopy,
         Key::ItemPaste,
         Key::ItemSelectAll,
+        Key::ItemFind,
+        Key::ItemFindNext,
+        Key::ItemFindPrevious,
+        Key::ItemReplace,
         Key::ItemWordWrap,
         Key::ItemAbout,
         Key::TextDefaults,
@@ -372,6 +400,14 @@ impl Key {
         Key::LoadingReading,
         Key::LoadingCancelling,
         Key::StatusLongLineWrapOff,
+        Key::Find,
+        Key::FindReplace,
+        Key::FindReplaceAll,
+        Key::FindMatchCase,
+        Key::FindWholeWord,
+        Key::FindNoMatches,
+        Key::FindSearching,
+        Key::ReplaceAllTitle,
     ];
 }
 
@@ -416,6 +452,14 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, ItemPaste) => "Вставить",
         (En, ItemSelectAll) => "Select All",
         (Ru, ItemSelectAll) => "Выделить всё",
+        (En, ItemFind) => "Find…",
+        (Ru, ItemFind) => "Найти…",
+        (En, ItemFindNext) => "Find Next",
+        (Ru, ItemFindNext) => "Найти далее",
+        (En, ItemFindPrevious) => "Find Previous",
+        (Ru, ItemFindPrevious) => "Найти ранее",
+        (En, ItemReplace) => "Replace…",
+        (Ru, ItemReplace) => "Заменить…",
         (En, ItemWordWrap) => "Word Wrap",
         (Ru, ItemWordWrap) => "Перенос по словам",
         (En, ItemAbout) => "About rustypad",
@@ -626,6 +670,22 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, LoadingCancelling) => "Отмена…",
         (En, StatusLongLineWrapOff) => "Line wrap is off for long lines",
         (Ru, StatusLongLineWrapOff) => "Перенос строк отключён для длинных строк",
+        (En, Find) => "Find",
+        (Ru, Find) => "Найти",
+        (En, FindReplace) => "Replace",
+        (Ru, FindReplace) => "Заменить",
+        (En, FindReplaceAll) => "Replace All",
+        (Ru, FindReplaceAll) => "Заменить все",
+        (En, FindMatchCase) => "Match case",
+        (Ru, FindMatchCase) => "Учитывать регистр",
+        (En, FindWholeWord) => "Whole word",
+        (Ru, FindWholeWord) => "Слова целиком",
+        (En, FindNoMatches) => "No matches",
+        (Ru, FindNoMatches) => "Не найдено",
+        (En, FindSearching) => "Searching…",
+        (Ru, FindSearching) => "Поиск…",
+        (En, ReplaceAllTitle) => "Replace all matches?",
+        (Ru, ReplaceAllTitle) => "Заменить все совпадения?",
     }
 }
 
@@ -823,6 +883,35 @@ pub fn cursor_label(language: Language, line: usize, column: usize) -> String {
     match language {
         Language::En => format!("Ln {line}, Col {column}"),
         Language::Ru => format!("Стр. {line}, стлб. {column}"),
+    }
+}
+
+/// Find counter shown next to the query field: `3 of 12` / `3 из 12`.
+pub fn find_counter(language: Language, current: usize, total: usize) -> String {
+    match language {
+        Language::En => format!("{current} of {total}"),
+        Language::Ru => format!("{current} из {total}"),
+    }
+}
+
+/// Replace All confirmation message. `count` is the number of matches and
+/// `name` is the localized document name shown in the tab.
+pub fn replace_all_message(language: Language, count: usize, name: &str) -> String {
+    match language {
+        Language::En => {
+            let noun = if count == 1 { "match" } else { "matches" };
+            format!("Replace {count} {noun} in “{name}”? You can undo this with Undo.")
+        }
+        Language::Ru => {
+            let noun = match russian_plural_category(count) {
+                1 => "совпадение",
+                2 => "совпадения",
+                _ => "совпадений",
+            };
+            format!(
+                "Заменить {count} {noun} в документе «{name}»? Это можно отменить командой «Отменить»."
+            )
+        }
     }
 }
 
@@ -1415,5 +1504,54 @@ mod tests {
                 assert!(!save_error_message(language, &error).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn find_and_replace_strings_are_localized() {
+        for key in [
+            Key::ItemFind,
+            Key::ItemFindNext,
+            Key::ItemFindPrevious,
+            Key::ItemReplace,
+            Key::Find,
+            Key::FindReplace,
+            Key::FindReplaceAll,
+            Key::FindMatchCase,
+            Key::FindWholeWord,
+            Key::FindNoMatches,
+            Key::FindSearching,
+            Key::ReplaceAllTitle,
+        ] {
+            assert!(!text(Language::En, key).trim().is_empty(), "{key:?}");
+            assert!(!text(Language::Ru, key).trim().is_empty(), "{key:?}");
+            assert_ne!(text(Language::En, key), text(Language::Ru, key), "{key:?}");
+        }
+        assert_eq!(find_counter(Language::En, 3, 12), "3 of 12");
+        assert_eq!(find_counter(Language::Ru, 3, 12), "3 из 12");
+
+        let en_one = replace_all_message(Language::En, 1, "notes.txt");
+        assert_eq!(
+            en_one,
+            "Replace 1 match in “notes.txt”? You can undo this with Undo."
+        );
+        let en_many = replace_all_message(Language::En, 5, "notes.txt");
+        assert!(en_many.contains("Replace 5 matches in “notes.txt”?"));
+        assert!(en_many.contains("Undo"));
+
+        let name = "заметки.txt";
+        let ru_one = replace_all_message(Language::Ru, 1, name);
+        assert!(ru_one.contains("Заменить 1 совпадение в документе «заметки.txt»?"));
+        assert!(ru_one.contains("«Отменить»"));
+        let ru_few = replace_all_message(Language::Ru, 2, name);
+        assert!(ru_few.contains("Заменить 2 совпадения в документе «заметки.txt»?"));
+        let ru_few_4 = replace_all_message(Language::Ru, 4, name);
+        assert!(ru_few_4.contains("4 совпадения"));
+        let ru_many = replace_all_message(Language::Ru, 5, name);
+        assert!(ru_many.contains("Заменить 5 совпадений в документе «заметки.txt»?"));
+        let ru_eleven = replace_all_message(Language::Ru, 11, name);
+        assert!(ru_eleven.contains("11 совпадений"));
+        let ru_twenty_one = replace_all_message(Language::Ru, 21, name);
+        assert!(ru_twenty_one.contains("21 совпадение"));
+        assert_ne!(ru_one, en_one);
     }
 }

@@ -4,11 +4,11 @@
 use std::sync::atomic::Ordering;
 
 use gpui::{
-    AnyElement, BoxShadow, ClickEvent, Context, FontWeight, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, SharedString, Stateful, Styled, Window, WindowControlArea, div,
-    font, prelude::*, px, relative, rgb, svg,
+    AnyElement, BoxShadow, ClickEvent, Context, Focusable as _, FontWeight, IntoElement,
+    MouseButton, ParentElement, Pixels, Render, SharedString, Stateful, Styled, Window,
+    WindowControlArea, div, font, prelude::*, px, relative, rgb, svg,
 };
-use gpui_component::input::Textarea;
+use gpui_component::input::{Input, Textarea};
 
 use crate::encodings;
 use crate::file_io::ConflictKind;
@@ -18,8 +18,9 @@ use crate::workspace;
 
 use super::{
     APP_NAME, BASE_EDITOR_SIZE, BASE_UI_SIZE, ButtonKind, CAPTION_BUTTON_WIDTH, DIALOG_CONTEXT,
-    Dialog, Editor, EncodingMode, MenuKind, MenuRow, ROOT_CONTEXT, RecoveryDialogError,
-    STATUSBAR_HEIGHT, TOPBAR_HEIGHT, Tab, TabId, TabLoad, error_file_label,
+    Dialog, Editor, EncodingMode, FIND_CONTEXT, FIND_CONTROLS_CONTEXT, FindControl, MenuKind,
+    MenuRow, ROOT_CONTEXT, RecoveryDialogError, STATUSBAR_HEIGHT, TOPBAR_HEIGHT, Tab, TabId,
+    TabLoad, error_file_label, find_control_enabled, find_control_index,
 };
 
 const TABBAR_HEIGHT: f32 = 34.0;
@@ -29,6 +30,8 @@ const TAB_MAX_WIDTH: f32 = 220.0;
 const TAB_CHROME_WIDTH: f32 = 62.0;
 const TAB_NEW_BUTTON_WIDTH: f32 = 32.0;
 const TAB_OVERFLOW_BUTTON_WIDTH: f32 = 28.0;
+const FIND_ROW1_HEIGHT: f32 = 36.0;
+const FIND_ROW2_HEIGHT: f32 = 32.0;
 
 struct TabStripLayout {
     widths: Vec<f32>,
@@ -911,6 +914,272 @@ impl Editor {
         host.into_any_element()
     }
 
+    // ------------------------------------------------------------ find panel
+
+    /// Docked find/replace strip shown between the tab strip and the editor
+    /// while the active tab's panel is open. Row 1 holds the query field,
+    /// counter, options and navigation/close buttons; row 2 (replace mode
+    /// only) holds the replacement field and Replace/Replace All buttons.
+    fn render_find_panel(&self, window: &Window, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let s = p.scale;
+        let l = self.language;
+        let tab_id = self.active;
+        let Some(find) = self.active_tab().and_then(|tab| tab.find.as_ref()) else {
+            return div().into_any_element();
+        };
+        if !find.open {
+            return div().into_any_element();
+        }
+        let query_text_empty = find.query_text.is_empty();
+        let searching = find.searching;
+        let total = find.matches.total;
+        let current = find.current;
+        let replace_mode = find.replace_mode;
+        let options = find.options;
+        let focus_index = find.focus_index;
+        let query_entity = find.query.clone();
+        let replacement_entity = find.replacement.clone();
+        let panel_focused = self.find_focus.is_focused(window)
+            || query_entity.read(cx).focus_handle(cx).is_focused(window)
+            || replacement_entity
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+        let actions_allowed = self.can_use_document_actions();
+        let control_enabled = |control: FindControl| {
+            find_control_enabled(control, query_text_empty, searching, total, actions_allowed)
+        };
+        let ring = |control: FindControl| {
+            panel_focused
+                && focus_index == find_control_index(replace_mode, control)
+                && control_enabled(control)
+        };
+        let prev_enabled = control_enabled(FindControl::Prev);
+        let next_enabled = control_enabled(FindControl::Next);
+        let replace_enabled = control_enabled(FindControl::ReplaceOne);
+        let replace_all_enabled = control_enabled(FindControl::ReplaceAll);
+        let counter_text = if query_text_empty {
+            String::new()
+        } else if searching {
+            i18n::text(l, Key::FindSearching).to_string()
+        } else if total == 0 {
+            i18n::text(l, Key::FindNoMatches).to_string()
+        } else {
+            let number = current.map_or(1, |index| index + 1).min(total);
+            i18n::find_counter(l, number, total)
+        };
+        let field_family = self.fonts.mono.clone();
+        let field_size = px((BASE_EDITOR_SIZE * s).clamp(12.0 * s, 16.0 * s));
+        let query_input = Input::new(&query_entity)
+            .appearance(true)
+            .bordered(true)
+            .cleanable(false)
+            .h(px(28.0 * s))
+            .px(px(8.0 * s))
+            .py(px(0.0))
+            .rounded(px(5.0 * s))
+            .bg(p.content_bg())
+            .border_color(p.border)
+            .text_color(p.text)
+            .font_family(field_family.clone())
+            .text_size(field_size);
+
+        let row1 = div()
+            .h(px(FIND_ROW1_HEIGHT * s))
+            .w_full()
+            .px(px(12.0 * s))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(6.0 * s))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.0 * s))
+                    .max_w(px(320.0 * s))
+                    .child(query_input),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .min_w(px(86.0 * s))
+                    .text_size(px(11.5 * s))
+                    .text_color(p.text_secondary)
+                    .whitespace_nowrap()
+                    .child(counter_text),
+            )
+            .child(find_toggle_button(
+                "find-toggle-case",
+                i18n::text(l, Key::FindMatchCase),
+                options.case_sensitive,
+                ring(FindControl::MatchCase),
+                p,
+                cx,
+                move |this, window, cx| {
+                    if !this.can_use_document_actions() {
+                        return;
+                    }
+                    this.focus_find_control(tab_id, FindControl::MatchCase, window, cx);
+                    this.toggle_find_option(tab_id, FindControl::MatchCase, window, cx);
+                },
+            ))
+            .child(find_toggle_button(
+                "find-toggle-word",
+                i18n::text(l, Key::FindWholeWord),
+                options.whole_word,
+                ring(FindControl::WholeWord),
+                p,
+                cx,
+                move |this, window, cx| {
+                    if !this.can_use_document_actions() {
+                        return;
+                    }
+                    this.focus_find_control(tab_id, FindControl::WholeWord, window, cx);
+                    this.toggle_find_option(tab_id, FindControl::WholeWord, window, cx);
+                },
+            ))
+            .child(find_icon_button(
+                "find-prev",
+                "icons/chevron-up.svg",
+                FindIconStyle {
+                    enabled: prev_enabled,
+                    close: false,
+                    ring: ring(FindControl::Prev),
+                },
+                p,
+                cx,
+                move |this, window, cx| {
+                    if !this.can_use_document_actions() {
+                        return;
+                    }
+                    this.focus_find_control(tab_id, FindControl::Prev, window, cx);
+                    this.find_navigate(tab_id, false, window, cx);
+                },
+            ))
+            .child(find_icon_button(
+                "find-next",
+                "icons/chevron-down.svg",
+                FindIconStyle {
+                    enabled: next_enabled,
+                    close: false,
+                    ring: ring(FindControl::Next),
+                },
+                p,
+                cx,
+                move |this, window, cx| {
+                    if !this.can_use_document_actions() {
+                        return;
+                    }
+                    this.focus_find_control(tab_id, FindControl::Next, window, cx);
+                    this.find_navigate(tab_id, true, window, cx);
+                },
+            ))
+            .child(find_icon_button(
+                "find-close",
+                "icons/win-close.svg",
+                FindIconStyle {
+                    enabled: true,
+                    close: true,
+                    ring: ring(FindControl::Close),
+                },
+                p,
+                cx,
+                move |this, window, cx| {
+                    if this.can_use_document_actions() {
+                        this.close_find_panel(tab_id, window, cx);
+                    }
+                },
+            ));
+
+        let mut panel = div()
+            .id("find-panel")
+            .key_context(FIND_CONTEXT)
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .bg(p.card_bg())
+            .border_b_1()
+            .border_color(p.border)
+            // Virtual-focus sink: it owns the FIND_CONTROLS_CONTEXT key context
+            // and tracks `find_focus`, but is deliberately not an ancestor of
+            // the input fields, so Enter/Space keep their typing behavior.
+            .child(
+                div()
+                    .id("find-controls-focus")
+                    .key_context(FIND_CONTROLS_CONTEXT)
+                    .track_focus(&self.find_focus)
+                    .w(px(0.0))
+                    .h(px(0.0))
+                    .flex_shrink_0(),
+            )
+            .child(row1);
+
+        if replace_mode {
+            let replacement_input = Input::new(&replacement_entity)
+                .appearance(true)
+                .bordered(true)
+                .cleanable(false)
+                .h(px(28.0 * s))
+                .px(px(8.0 * s))
+                .py(px(0.0))
+                .rounded(px(5.0 * s))
+                .bg(p.content_bg())
+                .border_color(p.border)
+                .text_color(p.text)
+                .font_family(field_family)
+                .text_size(field_size);
+            let row2 = div()
+                .h(px(FIND_ROW2_HEIGHT * s))
+                .w_full()
+                .px(px(12.0 * s))
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(6.0 * s))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(120.0 * s))
+                        .max_w(px(320.0 * s))
+                        .child(replacement_input),
+                )
+                .child(find_small_button(
+                    "find-replace",
+                    i18n::text(l, Key::FindReplace),
+                    replace_enabled,
+                    ring(FindControl::ReplaceOne),
+                    p,
+                    cx,
+                    move |this, window, cx| {
+                        if !this.can_use_document_actions() {
+                            return;
+                        }
+                        this.focus_find_control(tab_id, FindControl::ReplaceOne, window, cx);
+                        this.find_replace_one(window, cx);
+                    },
+                ))
+                .child(find_small_button(
+                    "find-replace-all",
+                    i18n::text(l, Key::FindReplaceAll),
+                    replace_all_enabled,
+                    ring(FindControl::ReplaceAll),
+                    p,
+                    cx,
+                    move |this, window, cx| {
+                        if !this.can_use_document_actions() {
+                            return;
+                        }
+                        this.focus_find_control(tab_id, FindControl::ReplaceAll, window, cx);
+                        this.open_replace_all_dialog(window, cx);
+                    },
+                ));
+            panel = panel.child(row2);
+        }
+
+        panel.into_any_element()
+    }
+
     fn render_menu_overlay(
         &self,
         kind: MenuKind,
@@ -1270,6 +1539,34 @@ impl Editor {
                         discard.into_any_element(),
                         restore.into_any_element(),
                     ]),
+                )
+            }
+            Dialog::ReplaceAll { tab, count, .. } => {
+                let name = self
+                    .tab(tab)
+                    .map(|candidate| self.tab_display_name(candidate))
+                    .unwrap_or_else(|| i18n::text(l, Key::Untitled).to_string());
+                let cancel = btn(
+                    "dialog-replace-all-cancel",
+                    Key::ButtonCancel,
+                    ButtonKind::Secondary,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.cancel_replace_all_dialog(tab, window, cx);
+                }));
+                let confirm = btn(
+                    "dialog-replace-all-confirm",
+                    Key::FindReplaceAll,
+                    ButtonKind::Primary,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.replace_all_confirm(tab, window, cx);
+                }));
+                (
+                    i18n::text(l, Key::ReplaceAllTitle).to_string(),
+                    i18n::replace_all_message(l, count, &name),
+                    None,
+                    dialog_buttons(vec![cancel.into_any_element(), confirm.into_any_element()]),
                 )
             }
             #[cfg(windows)]
@@ -1819,9 +2116,25 @@ impl Render for Editor {
             .on_action(cx.listener(Self::dialog_cancel))
             .on_action(cx.listener(Self::on_dialog_up))
             .on_action(cx.listener(Self::on_dialog_down))
+            .on_action(cx.listener(Self::on_open_find))
+            .on_action(cx.listener(Self::on_open_replace))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_previous))
+            .on_action(cx.listener(Self::on_find_focus_next))
+            .on_action(cx.listener(Self::on_find_focus_previous))
+            .on_action(cx.listener(Self::on_find_activate))
+            .on_action(cx.listener(Self::on_find_toggle_up))
+            .on_action(cx.listener(Self::on_find_toggle_down))
             .on_action(cx.listener(Self::on_dismiss_menu))
             .child(self.render_titlebar(window, p, &layout, cx))
-            .child(self.render_tab_strip(window, p, cx))
+            .child(self.render_tab_strip(window, p, cx));
+        let find_panel_open =
+            self.active_find_open() && self.active_tab().is_some_and(|tab| tab.load.is_none());
+        let mut root = root;
+        if find_panel_open {
+            root = root.child(self.render_find_panel(window, p, cx));
+        }
+        let root = root
             .child(self.render_editor(p, cx))
             .child(self.render_statusbar(p, cx));
 
@@ -1911,6 +2224,182 @@ fn disabled_button(id: &'static str, label: impl Into<SharedString>, p: Palette)
         .text_color(p.text_tertiary)
         .child(label.into())
         .into_any_element()
+}
+
+/// 28×s checkbox toggle with a 16×s check box for the find panel. The accent
+/// focus border is drawn while the control has virtual focus.
+fn find_toggle_button(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    ring: bool,
+    p: Palette,
+    cx: &mut Context<Editor>,
+    on_click: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+) -> AnyElement {
+    let s = p.scale;
+    div()
+        .id(id)
+        .h(px(28.0 * s))
+        .px(px(6.0 * s))
+        .rounded(px(5.0 * s))
+        .border_1()
+        .border_color(if ring { p.accent } else { p.card_bg() })
+        .flex()
+        .items_center()
+        .gap(px(6.0 * s))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .hover(move |style| style.bg(p.hover))
+        .active(move |style| style.bg(p.pressed))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_click(this, window, cx);
+        }))
+        .child(
+            div()
+                .size(px(16.0 * s))
+                .rounded(px(4.0 * s))
+                .border_1()
+                .border_color(if active { p.accent } else { p.border })
+                .bg(if active { p.accent } else { p.content_bg() })
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .when(active, |style| {
+                    style.child(
+                        svg()
+                            .path("icons/check.svg")
+                            .size(px(11.0 * s))
+                            .text_color(p.accent_text),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(12.0 * s))
+                .text_color(p.text)
+                .child(label),
+        )
+        .into_any_element()
+}
+
+/// Visual state of a find panel icon button.
+#[derive(Clone, Copy)]
+struct FindIconStyle {
+    enabled: bool,
+    close: bool,
+    ring: bool,
+}
+
+/// 28×s icon button for the find panel: previous/next match or close.
+fn find_icon_button(
+    id: &'static str,
+    icon: &'static str,
+    style: FindIconStyle,
+    p: Palette,
+    cx: &mut Context<Editor>,
+    on_click: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+) -> AnyElement {
+    let s = p.scale;
+    let icon_color = if style.enabled {
+        p.text_secondary
+    } else {
+        p.text_tertiary
+    };
+    let close = style.close;
+    // Disabled buttons keep the tertiary icon colour and get no hover styling.
+    let icon_element = if style.enabled {
+        svg()
+            .path(icon)
+            .size(px(12.0 * s))
+            .text_color(icon_color)
+            .group_hover(id, move |style_ref| {
+                style_ref.text_color(if close { p.close_text } else { p.text })
+            })
+            .into_any_element()
+    } else {
+        svg()
+            .path(icon)
+            .size(px(12.0 * s))
+            .text_color(icon_color)
+            .into_any_element()
+    };
+    let mut button = div()
+        .id(id)
+        .group(id)
+        .size(px(28.0 * s))
+        .rounded(px(5.0 * s))
+        .border_1()
+        .border_color(if style.ring { p.accent } else { p.card_bg() })
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .child(icon_element);
+    if style.enabled {
+        button = button.cursor_pointer().on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                on_click(this, window, cx);
+            },
+        ));
+        button = if style.close {
+            button
+                .hover(move |style| style.bg(p.close_hover))
+                .active(move |style| style.bg(p.close_pressed))
+        } else {
+            button
+                .hover(move |style| style.bg(p.hover))
+                .active(move |style| style.bg(p.pressed))
+        };
+    }
+    button.into_any_element()
+}
+
+/// Small 28×s secondary button used for Replace and Replace All.
+fn find_small_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    ring: bool,
+    p: Palette,
+    cx: &mut Context<Editor>,
+    on_click: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+) -> AnyElement {
+    let s = p.scale;
+    let mut button = div()
+        .id(id)
+        .h(px(28.0 * s))
+        .px(px(10.0 * s))
+        .rounded(px(5.0 * s))
+        .border_1()
+        .border_color(if ring { p.accent } else { p.border })
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .text_size(px(12.0 * s))
+        .font_weight(FontWeight::MEDIUM)
+        .child(label);
+    if enabled {
+        button = button
+            .bg(p.hover)
+            .text_color(p.text)
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.pressed))
+            .active(move |style| style.bg(p.pressed))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                on_click(this, window, cx);
+            }));
+    } else {
+        button = button.bg(p.hover).text_color(p.text_tertiary);
+    }
+    button.into_any_element()
 }
 
 fn styled_button(
