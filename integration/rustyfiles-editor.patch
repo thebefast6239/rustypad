@@ -1,8 +1,8 @@
 diff --git a/crates/rf-app/src/addons_page.rs b/crates/rf-app/src/addons_page.rs
-index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d3689906b9b36d9 100644
+index 9a5201e70fea9c8fdbb4c74d972f8820c8bca598..1eca70b2e129ea98c69ae947a5d7842a568458f1 100644
 --- a/crates/rf-app/src/addons_page.rs
 +++ b/crates/rf-app/src/addons_page.rs
-@@ -980,7 +980,9 @@ fn remove(id: String, cx: &mut App) {
+@@ -969,7 +969,9 @@ fn remove(id: String, cx: &mut App) {
              // (it may end the running copy itself, and saves what it has. It is waited on for up to 2 minutes: undoing a change
              // under HKLM asks through the UAC prompt (HyperTask's Task Manager replacement), and the folder's programs are ended
              // right after this wait, which ended the prompt's helper before the person had answered it)
@@ -13,7 +13,7 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
                  && let Ok(mut child) = std::process::Command::new(&exe).arg(arg).spawn()
              {
                  let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
-@@ -1015,6 +1017,9 @@ fn remove(id: String, cx: &mut App) {
+@@ -1004,6 +1006,9 @@ fn remove(id: String, cx: &mut App) {
                  }
                  crate::settings::update(cx, |s| s.hyperdrive_enabled = false);
              }
@@ -23,10 +23,10 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
              let st = state(cx);
              let gone = got.is_ok() && id == crate::ctx_menu::INALTERM;
              match got {
-@@ -1043,18 +1048,8 @@ fn start_program(exe: std::path::PathBuf, extra: Option<&'static str>, cx: &mut
-
+@@ -1032,18 +1037,8 @@ fn start_program(exe: std::path::PathBuf, extra: Option<&'static str>, cx: &mut
+ 
  /// An add-on's program with rustyfiles' theme, language and look, and `extra` arguments after them.
- pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<String>, cx: &mut App) {
+ pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<impl Into<std::ffi::OsString>>, cx: &mut App) {
 -    let s = cx.global::<crate::settings::Settings>();
 -    let theme = match s.theme {
 -        crate::settings::ThemePref::System => "system",
@@ -34,21 +34,21 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
 -        crate::settings::ThemePref::Dark => "dark",
 -        crate::settings::ThemePref::Black => "black",
 -    };
--    let mut args = vec!["--theme".to_string(), theme.to_string(), "--lang".to_string(), s.language.code().to_string()];
+-    let mut args: Vec<std::ffi::OsString> = vec!["--theme".into(), theme.into(), "--lang".into(), s.language.code().into()];
 +    let (mut args, look) = launch_options(cx);
-     args.extend(extra);
+     args.extend(extra.into_iter().map(Into::into));
 -    // where the whole look is, kept up to date while it runs (docs/addons.md)
 -    crate::addon_look::refresh(cx);
 -    let look = crate::addon_look::path();
      std::thread::spawn(move || {
          let mut cmd = std::process::Command::new(&exe);
          cmd.args(&args);
-@@ -1067,6 +1062,21 @@ pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<String>, cx
+@@ -1056,6 +1051,21 @@ pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<impl Into<s
      });
  }
-
+ 
 +/// F4 and the store give an add-on the same look, even before its first window is drawn.
-+pub(crate) fn launch_options(cx: &App) -> (Vec<String>, Option<std::path::PathBuf>) {
++pub(crate) fn launch_options(cx: &App) -> (Vec<std::ffi::OsString>, Option<std::path::PathBuf>) {
 +    let s = cx.global::<crate::settings::Settings>();
 +    let theme = match s.theme {
 +        crate::settings::ThemePref::System => "system",
@@ -56,7 +56,7 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
 +        crate::settings::ThemePref::Dark => "dark",
 +        crate::settings::ThemePref::Black => "black",
 +    };
-+    let args = vec!["--theme".to_string(), theme.to_string(), "--lang".to_string(), s.language.code().to_string()];
++    let args: Vec<std::ffi::OsString> = vec!["--theme".into(), theme.into(), "--lang".into(), s.language.code().into()];
 +    // where the whole look is, kept up to date while it runs (docs/addons.md)
 +    crate::addon_look::refresh(cx);
 +    (args, crate::addon_look::path())
@@ -65,8 +65,8 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
  fn open_url(url: String) {
      std::thread::spawn(move || {
          let _ = rf_win::shell::open(std::path::Path::new(&url));
-@@ -1278,7 +1288,7 @@ fn decode_logo(bytes: &[u8], url: &str) -> Option<Arc<RenderImage>> {
-
+@@ -1267,7 +1277,7 @@ fn decode_logo(bytes: &[u8], url: &str) -> Option<Arc<RenderImage>> {
+ 
  /// The add-ons with a page of their own in Settings (design 1.10, M23), in the order the left list shows them: the ones
  /// `has_settings` names.
 -const PAGES: [(&str, crate::settings_nav::Sub); 5] = {
@@ -74,16 +74,16 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
      use crate::settings_nav::Sub;
      [
          (crate::hyperdownload::ID, Sub::AddonHyperDownload),
-@@ -1286,6 +1296,7 @@ const PAGES: [(&str, crate::settings_nav::Sub); 5] = {
+@@ -1275,6 +1285,7 @@ const PAGES: [(&str, crate::settings_nav::Sub); 5] = {
          (crate::ctx_menu::INALTERM, Sub::AddonInalterm),
          ("hypersnip", Sub::AddonHypersnip),
          ("hyperdrive", Sub::AddonHyperdrive),
 +        ("rustypad", Sub::AddonRustypad),
      ]
  };
-
-@@ -1356,7 +1367,41 @@ fn open_addon_page(id: &str, cx: &mut App) {
-
+ 
+@@ -1345,7 +1356,41 @@ fn open_addon_page(id: &str, cx: &mut App) {
+ 
  /// Whether an add-on has settings of its own in rustyfiles (its card gets a "Settings" button).
  fn has_settings(id: &str) -> bool {
 -    id == crate::hyperdownload::ID || id == "hypertask" || id == crate::ctx_menu::INALTERM || id == "hypersnip" || (cfg!(windows) && id == "hyperdrive")
@@ -123,9 +123,9 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
 +        }
 +    }
  }
-
+ 
  /// hypersnip's drawing tools as its card shows them: read from its file the first time (true, its default, until then).
-@@ -1503,6 +1548,21 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
+@@ -1492,6 +1537,21 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
                  out.extend(extension_card(info, p, cx));
              }
          }
@@ -147,7 +147,7 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
          crate::ctx_menu::INALTERM => {
              let on = rf_win::shell::is_inalterm(&cx.global::<crate::settings::Settings>().terminal_path);
              out.push(card(
-@@ -1583,6 +1643,7 @@ fn symbol(id: &str) -> L {
+@@ -1572,6 +1632,7 @@ fn symbol(id: &str) -> L {
          "hyperdownload" => L::CloudDownload,
          "hypertask" => L::Activity,
          "inalterm" => L::SquareTerminal,
@@ -155,10 +155,10 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
          "hypersnip" => L::Scissors,
          _ => L::Package,
      }
-@@ -2733,6 +2794,16 @@ mod tests {
+@@ -2721,6 +2782,16 @@ mod tests {
          assert!(downloading(&[json!({"totalLength": 100, "completedLength": 99})]));
      }
-
+ 
 +    #[test]
 +    fn a_new_catalog_does_not_launch_an_old_editor_on_remove() {
 +        let arg = Some("--uninstall");
@@ -172,7 +172,7 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
      /// Every add-on with settings has its page (design 1.10, M23), under Add-ons, at `addons/<its id>`; one without settings has
      /// none, and a page that is not installed is not in the list.
      #[test]
-@@ -2744,8 +2815,8 @@ mod tests {
+@@ -2732,8 +2803,8 @@ mod tests {
              assert_eq!(cat_of(sub), Cat::Addons, "{id}");
              assert_eq!(arg_of(sub), id, "its address is addons/{id}");
          }
@@ -184,10 +184,10 @@ index c812c9b8f40bb7547f5dcd9e390e4377eb4ea2ab..9af9bf4cfaeaa90db4f4364a0d368990
          // (nothing is installed in a test: no add-on page is listed, and the store is)
          for (_, sub) in super::PAGES {
 diff --git a/crates/rf-app/src/i18n_en.rs b/crates/rf-app/src/i18n_en.rs
-index 402e3d98756dace2b3debf8b466a26b3e2c444ba..ab5504710ae536c36e58b285fbb7e3e5ba50327a 100644
+index 870d635495eb955127fcb49b02b4b4e7b4e1c38d..93fccc22ac7978b95d45f0d22335ca20d6048b97 100644
 --- a/crates/rf-app/src/i18n_en.rs
 +++ b/crates/rf-app/src/i18n_en.rs
-@@ -921,6 +921,10 @@ pub const EN: &[(&str, &str)] = &[
+@@ -895,6 +895,10 @@ pub const EN: &[(&str, &str)] = &[
      ("Bölge seçilince çizim araçları açılsın", "Drawing tools after a region is chosen"),
      ("Seçilen bölgenin yanında oklar, şekiller, yazı, bulanıklaştırma gibi araçlar çıkar; Enter ya da Ctrl+C ile kopyalanır. Kapalıyken bölge çizilir çizilmez panoya kopyalanır. Aynı düğme hypersnip'in araç çubuğunda da var.", "Arrows, shapes, text, blur and the other tools come up beside the region; Enter or Ctrl+C copies it. Off: the region is copied to the clipboard as soon as it is drawn. hypersnip's toolbar has the same button."),
      ("rustyfiles'ın terminali inalterm olsun", "Use inalterm as rustyfiles' terminal"),
@@ -212,7 +212,7 @@ index c6e74610535ea77ea9954a13a158e9d3b53f2b9f..76e3f484818c284f5eefc25b04b8aa37
      Performance,
 @@ -150,7 +151,7 @@ const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str,
  }
-
+ 
  /// Every sub-page, in the order its category lists them.
 -pub static SUBS: [SubInfo; 60] = [
 +pub static SUBS: [SubInfo; 61] = [
@@ -244,7 +244,7 @@ index c6e74610535ea77ea9954a13a158e9d3b53f2b9f..76e3f484818c284f5eefc25b04b8aa37
          Sub::Organizer => "organizer",
          Sub::Performance => "performance",
 @@ -638,9 +642,9 @@ mod tests {
-
+ 
      /// The pages of the new layout that hold no setting yet (nothing a page reset lists is placed on them): their address opens
      /// where their category, or Settings, starts.
 -    const HOLD_NOTHING_YET: [crate::settings_spec::Page; 4] = {
@@ -253,10 +253,10 @@ index c6e74610535ea77ea9954a13a158e9d3b53f2b9f..76e3f484818c284f5eefc25b04b8aa37
 -        [P::Overview, P::Privacy, P::About, P::AddonInalterm]
 +        [P::Overview, P::Privacy, P::About, P::AddonInalterm, P::AddonRustypad]
      };
-
+ 
      /// Whether the rows of an old sub-page go to a new page (the sub-page draws that page, so the page's fields are reset there:
 @@ -651,7 +655,7 @@ mod tests {
-
+ 
      /// The sub-pages the redesign made, or moved to a category it renamed (5.1, M14 on): their pair is their new address, no old
      /// argument (the old ones that named the moved pages are in `MOVED`).
 -    const NEW_SUBS: [Sub; 28] = [
@@ -285,7 +285,7 @@ index 0540082b8c6c39a44cc7b26519700670d1b3e330..87cf7bf0a7530d83c0cbd9c9971ce7e7
          ]
          .iter()
 diff --git a/crates/rf-app/src/settings_spec.rs b/crates/rf-app/src/settings_spec.rs
-index 4df5b527becfb2f8aafef3297c07896a220d7ed7..00d4d3989a9db6e9b5559d910a23cd6062bb1e68 100644
+index 09dc8faa24a9361f8d5686c39f351e84edca5b0f..c54ccb2fce7d7c583f4bccf7c584afadfca8e5d2 100644
 --- a/crates/rf-app/src/settings_spec.rs
 +++ b/crates/rf-app/src/settings_spec.rs
 @@ -73,6 +73,7 @@ pub(crate) enum Page {
@@ -297,7 +297,7 @@ index 4df5b527becfb2f8aafef3297c07896a220d7ed7..00d4d3989a9db6e9b5559d910a23cd60
      Organizer,
      Language,
 @@ -89,7 +90,7 @@ pub(crate) enum Page {
-
+ 
  #[cfg_attr(not(test), allow(dead_code))]
  impl Page {
 -    pub(crate) const ALL: [Page; 60] = [
@@ -322,7 +322,7 @@ index 4df5b527becfb2f8aafef3297c07896a220d7ed7..00d4d3989a9db6e9b5559d910a23cd60
              Page::Ferry => "addons/ferry",
              Page::Organizer => "addons/organizer",
              Page::Language => "system/language",
-@@ -1815,7 +1817,7 @@ pub(crate) mod tests {
+@@ -2183,7 +2185,7 @@ pub(crate) mod tests {
              assert!(seen.insert(page.address()), "{page:?} shares its address");
          }
          let list = include_str!("../../../addons.json");
@@ -331,7 +331,7 @@ index 4df5b527becfb2f8aafef3297c07896a220d7ed7..00d4d3989a9db6e9b5559d910a23cd60
              let id = page.address().strip_prefix("addons/").unwrap();
              assert!(list.contains(&format!("\"id\": \"{id}\"")), "{id} is not an add-on of addons.json");
          }
-@@ -2062,7 +2064,7 @@ impl Knob {
+@@ -2508,7 +2510,7 @@ impl Knob {
      fn every_settings_text_has_a_turkish_source_and_its_english() {
          const SAME_IN_BOTH: &[&str] = &[
              "Dock", "Alt+Tab", "HyperTask", "HyperSearch", "HyperIsland", "HyperMouse", "hyperdownload", "Ferry", "inalterm", "hypersnip", "hyperdrive",
@@ -341,10 +341,10 @@ index 4df5b527becfb2f8aafef3297c07896a220d7ed7..00d4d3989a9db6e9b5559d910a23cd60
          let en: HashMap<&str, &str> = crate::i18n_en::EN.iter().copied().collect();
          let mut texts = page_texts();
 diff --git a/crates/rf-app/src/settings_view.rs b/crates/rf-app/src/settings_view.rs
-index 9b39c44d94443268f600a1cc13e37100308b0373..31b645af966086b8a80a4c59b4e2f255bbc74ffe 100644
+index 4ba5821eb35e6ae0cf4fab99ca1b79b6c0b1be4f..7c7696c004aed9fd028fa16ea165db9083b579af 100644
 --- a/crates/rf-app/src/settings_view.rs
 +++ b/crates/rf-app/src/settings_view.rs
-@@ -749,7 +749,7 @@ const SOURCES: &[(Page, &[Sub])] = &[
+@@ -777,7 +777,7 @@ const SOURCES: &[(Page, &[Sub])] = &[
      // (About's update rows went to System › Updates, its help rows to Help and tips: design 1.11 and 1.12, M21)
      (Page::About, &[Sub::About, Sub::Updates, Sub::GeneralStartup]),
      // (each installed add-on's settings on a page of its own, after the store: design 1.10, M23)
@@ -352,8 +352,8 @@ index 9b39c44d94443268f600a1cc13e37100308b0373..31b645af966086b8a80a4c59b4e2f255
 +    (Page::Addons, &[Sub::Addons, Sub::AddonHyperDownload, Sub::AddonHyperTask, Sub::AddonInalterm, Sub::AddonHypersnip, Sub::AddonHyperdrive, Sub::AddonRustypad]),
      (Page::Dock, &[Sub::DockGeneral, Sub::DockLook, Sub::AppearanceGlass, Sub::DockLeft, Sub::DockMiddle, Sub::DockAltTab, Sub::DockRight]),
  ];
-
-@@ -8378,6 +8378,9 @@ fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::
+ 
+@@ -8635,6 +8635,9 @@ fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::
      // (Linux has no Notepad: "automatic" is the desktop's program for plain text, see `automatic_text_editor`)
      let mut choices: Vec<(String, String)> =
          if cfg!(target_os = "linux") { Vec::new() } else { vec![("Notepad".to_string(), "notepad.exe".to_string())] };
@@ -364,11 +364,11 @@ index 9b39c44d94443268f600a1cc13e37100308b0373..31b645af966086b8a80a4c59b4e2f255
      choices.extend(code_editors.iter().map(|e| (e.name.to_string(), e.exe.display().to_string())));
      // (Linux: a "notepad.exe" picked from the old Notepad button is no choice there, see `workspace::edit_in_text_editor`)
 diff --git a/crates/rf-app/src/workspace.rs b/crates/rf-app/src/workspace.rs
-index 22dbdd61f16a4254e76193f7a667432f2df39fdb..010ed73055d15f6914c5b1b78c1f6e2d1033c896 100644
+index 32d1a2ca6947c9c99cce28d73692b9c79d56a1f9..253b94db5a30477e17453e4744d964f710dc6157 100644
 --- a/crates/rf-app/src/workspace.rs
 +++ b/crates/rf-app/src/workspace.rs
-@@ -14054,6 +14054,19 @@ fn editor_failed_text(program: &str, why: &str) -> (String, String) {
-
+@@ -14659,6 +14659,19 @@ fn editor_failed_text(program: &str, why: &str) -> (String, String) {
+ 
  #[cfg(test)]
  mod editor_failed_tests {
 +    #[test]
@@ -387,10 +387,10 @@ index 22dbdd61f16a4254e76193f7a667432f2df39fdb..010ed73055d15f6914c5b1b78c1f6e2d
      #[test]
      fn a_missing_editor_is_named_with_its_path_and_the_reason() {
          let editor = std::path::Path::new("Programs").join("Old editor.exe").to_string_lossy().into_owned();
-@@ -14067,9 +14080,53 @@ mod editor_failed_tests {
+@@ -14672,9 +14685,53 @@ mod editor_failed_tests {
      }
  }
-
+ 
 -/// Opens the files among `paths` in the text editor `editor` (Settings; empty: Notepad). Folders are left out. Notepad takes one
 -/// file a run, so it is started once per file (at most 20); any other editor gets them all in one run (they open as its tabs).
 +/// Start a blank document from the add-on page, or one window per selected file from F4.
