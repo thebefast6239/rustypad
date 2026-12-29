@@ -14,7 +14,8 @@
 //! - [`i18n`] holds every user-visible string (English and Russian).
 //! - [`recovery`] keeps local snapshots of unsaved text against forced exits.
 //! - [`assets`] embeds the application icon and interface icons.
-//! - [`app`] is the GPUI window, editor workflow, menus, and dialogs.
+//! - [`workspace`] holds pure multi-tab open, close and navigation policy.
+//! - [`app`] is the GPUI window, editor workflow, menus, dialogs, and rendering.
 
 pub mod app;
 pub mod assets;
@@ -30,5 +31,6 @@ pub mod materials;
 pub mod recovery;
 pub mod settings;
 pub mod theme;
+pub mod workspace;
 
 pub use app::run;
