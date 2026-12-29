@@ -7,6 +7,7 @@
 //! - [`cli`] parses command-line arguments (including RustyFiles add-on flags).
 //! - [`file_io`] reads and writes text files conservatively and atomically.
 //! - [`document`] keeps document metadata and cursor helpers.
+//! - [`encodings`] detects, decodes and encodes UTF-8, UTF-16 and legacy Windows code pages.
 //! - [`settings`] persists the few user preferences outside the add-on folder.
 //! - [`look`] parses, resolves and watches RustyFiles' `look.json`.
 //! - [`theme`] resolves appearance priority and maps palettes into GPUI.
@@ -23,6 +24,7 @@ pub mod assets;
 mod associations;
 pub mod cli;
 pub mod document;
+pub mod encodings;
 pub mod file_dialog;
 pub mod file_io;
 pub mod i18n;

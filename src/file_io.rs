@@ -1,13 +1,16 @@
 //! Safe text-file input and output.
 //!
-//! Reading is conservative: files are opened only when they are valid UTF-8
-//! plain text within [`MAX_FILE_SIZE`]. Unknown encodings and binary content
-//! are refused with a specific error instead of being guessed or converted.
+//! Reading is conservative: files are opened within [`MAX_FILE_SIZE`] when
+//! their encoding is unambiguous (UTF-8, UTF-8 with a BOM, UTF-16 with a BOM).
+//! Ambiguous content — BOM-less UTF-16 or legacy Windows code pages — is
+//! reported with explicit candidates and previews so the user chooses; it is
+//! never guessed or converted silently. Binary content is refused.
 //!
-//! Saving is atomic: bytes go to a temporary file in the destination folder,
-//! are flushed to disk, and only then replace the target. Existing files are
-//! checked against the fingerprint recorded at load or save time so an edit
-//! made in another program is never overwritten silently.
+//! Saving is atomic: the text is encoded (refusing unrepresentable characters
+//! before any file is touched) and written to a temporary file in the
+//! destination folder, flushed to disk, and only then replaces the target.
+//! Existing files are checked against the fingerprint recorded at load or save
+//! time so an edit made in another program is never overwritten silently.
 //!
 //! Symbolic links (and directory junctions) are resolved so the link itself
 //! is never replaced: the resolved target is updated instead. On Windows an
@@ -25,9 +28,11 @@ use std::time::SystemTime;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+use crate::encodings::{self, Detection, DetectionCandidate, UnrepresentableReport, format_sample};
+pub use crate::encodings::{LineEnding, TextEncoding};
 
 /// Largest file rustypad will load (16 MiB).
 ///
@@ -37,56 +42,6 @@ pub const MAX_FILE_SIZE: u64 = 16 * 1024 * 1024;
 
 /// Human-readable limit used in messages.
 pub const MAX_FILE_SIZE_LABEL: &str = "16 MB";
-
-/// Line-ending convention used when writing a document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LineEnding {
-    /// Unix line endings (`\n`).
-    Lf,
-    /// Windows line endings (`\r\n`).
-    Crlf,
-}
-
-impl LineEnding {
-    /// The default for new documents on Windows.
-    pub const DEFAULT: Self = Self::Crlf;
-
-    /// Short label shown in the status bar.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Lf => "LF",
-            Self::Crlf => "CRLF",
-        }
-    }
-
-    /// Longer description used in messages.
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Lf => "LF (Unix)",
-            Self::Crlf => "CRLF (Windows)",
-        }
-    }
-}
-
-/// Text encoding rustypad can read and write without conversion.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TextEncoding {
-    /// UTF-8 without a byte-order mark.
-    Utf8,
-    /// UTF-8 with a leading byte-order mark.
-    Utf8Bom,
-}
-
-impl TextEncoding {
-    /// Short label shown in the status bar.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Utf8 => "UTF-8",
-            Self::Utf8Bom => "UTF-8 BOM",
-        }
-    }
-}
 
 /// Fingerprint of the file on disk at the moment it was loaded or saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +101,7 @@ pub enum ReadFileError {
     /// The file contains NUL or control bytes and looks binary.
     #[error("file appears to be binary")]
     Binary(PathBuf),
-    /// The file uses UTF-16 or UTF-32, which are not supported yet.
+    /// The file uses an encoding family that is not supported yet (UTF-32).
     #[error("unsupported encoding: {encoding}")]
     UnsupportedEncoding {
         /// Path that was refused.
@@ -154,9 +109,27 @@ pub enum ReadFileError {
         /// Encoding family detected from the byte-order mark.
         encoding: &'static str,
     },
-    /// The bytes are not valid UTF-8.
+    /// The bytes are not valid UTF-8 and no legacy encoding applies.
     #[error("file is not valid UTF-8")]
     InvalidUtf8(PathBuf),
+    /// The bytes fit one or more legacy or BOM-less UTF-16 encodings and the
+    /// user must choose an encoding; the file is left untouched.
+    #[error("file encoding is ambiguous")]
+    EncodingChoice {
+        /// Path that needs an encoding choice.
+        path: PathBuf,
+        /// Candidate encodings with readable previews.
+        candidates: Vec<DetectionCandidate>,
+    },
+    /// The bytes cannot be decoded with the requested encoding (or decode to
+    /// control characters that plain text does not allow).
+    #[error("the file cannot be decoded with the chosen encoding")]
+    DecodeFailed {
+        /// Path that failed to decode.
+        path: PathBuf,
+        /// Encoding that was requested.
+        encoding: TextEncoding,
+    },
     /// Any other operating-system error.
     #[error("i/o error: {message}")]
     Io {
@@ -203,6 +176,15 @@ impl ReadFileError {
             ),
             Self::InvalidUtf8(path) => format!(
                 "This file is not valid UTF-8 and may use another encoding.\n\n{}\n\nrustypad did not open or convert it, so the original file is untouched.",
+                path.display()
+            ),
+            Self::EncodingChoice { path, .. } => format!(
+                "This file is not UTF-8 and uses a legacy or BOM-less UTF-16 encoding.\n\n{}\n\nChoose an encoding to open it. The file was not changed.",
+                path.display()
+            ),
+            Self::DecodeFailed { path, encoding } => format!(
+                "This file cannot be decoded with the chosen encoding ({}).\n\n{}\n\nThe file was not changed. Choose a different encoding and try again.",
+                encoding.label(),
                 path.display()
             ),
             Self::Io { path, message } => {
@@ -300,6 +282,20 @@ pub enum SaveError {
         /// Temporary file holding the new content.
         temp: PathBuf,
     },
+    /// The text contains characters the chosen encoding cannot represent.
+    /// Encoding happens before any disk access, so nothing was written and
+    /// the destination file is untouched.
+    #[error("some characters cannot be saved in this encoding")]
+    Unrepresentable {
+        /// User-visible destination path.
+        path: PathBuf,
+        /// Encoding that cannot represent the text.
+        encoding: TextEncoding,
+        /// Number of characters that cannot be represented.
+        count: usize,
+        /// Up to three distinct sample characters, in document order.
+        samples: Vec<char>,
+    },
     /// Any other operating-system error.
     #[error("i/o error: {message}")]
     Io {
@@ -368,6 +364,33 @@ impl SaveError {
                 path.display(),
                 display_path(temp)
             ),
+            Self::Unrepresentable {
+                path,
+                encoding,
+                count,
+                samples,
+            } => {
+                let noun = if *count == 1 {
+                    "character"
+                } else {
+                    "characters"
+                };
+                let sample_list = samples
+                    .iter()
+                    .map(|&c| format_sample(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let example = if sample_list.is_empty() {
+                    String::new()
+                } else {
+                    format!(", for example: {sample_list}")
+                };
+                format!(
+                    "The text contains {count} {noun} that cannot be saved in {}{example}. Nothing was saved, and the file on disk is unchanged.\n\n{}",
+                    encoding.label(),
+                    path.display()
+                )
+            }
             Self::Io { path, message } => {
                 format!("The file could not be saved.\n\n{}\n\n{message}", path.display())
             }
@@ -386,13 +409,80 @@ impl SaveError {
     }
 }
 
-/// Reads a UTF-8 text file, refusing binary data, unsupported encodings, and
-/// files larger than [`MAX_FILE_SIZE`].
+/// Reads a text file whose encoding can be determined without guessing:
+/// UTF-8, UTF-8 with a BOM, or UTF-16 with a BOM. Binary content, files larger
+/// than [`MAX_FILE_SIZE`], and unsupported encodings are refused.
+///
+/// Files that fit legacy Windows code pages or BOM-less UTF-16 are not opened
+/// silently: [`ReadFileError::EncodingChoice`] returns ranked candidates with
+/// previews so the caller can ask the user (
+/// [`read_text_file_with_encoding`] loads the chosen encoding).
 ///
 /// Returned text has `\r\n` and lone `\r` normalized to `\n`. The detected
-/// dominant line ending and optional UTF-8 BOM are kept so saving can restore
-/// the original conventions.
+/// encoding, dominant line ending and optional byte-order mark are kept so
+/// saving can restore the original conventions byte for byte.
 pub fn read_text_file(path: &Path) -> Result<LoadedFile, ReadFileError> {
+    let (raw, modified) = read_raw_file(path)?;
+    match encodings::detect(&raw) {
+        Detection::Exact(encoding) => {
+            let text =
+                encodings::decode(encoding, &raw).map_err(|_| ReadFileError::DecodeFailed {
+                    path: path.to_path_buf(),
+                    encoding,
+                })?;
+            if has_disallowed_controls(&text) {
+                return Err(ReadFileError::Binary(path.to_path_buf()));
+            }
+            Ok(build_loaded_file(path, raw, modified, encoding, text))
+        }
+        Detection::Confirm(candidates) => Err(ReadFileError::EncodingChoice {
+            path: path.to_path_buf(),
+            candidates,
+        }),
+        Detection::Binary => Err(ReadFileError::Binary(path.to_path_buf())),
+        Detection::InvalidUtf8 => Err(ReadFileError::InvalidUtf8(path.to_path_buf())),
+        Detection::Unsupported(encoding) => Err(ReadFileError::UnsupportedEncoding {
+            path: path.to_path_buf(),
+            encoding,
+        }),
+    }
+}
+
+/// Reads a text file with an explicitly chosen encoding.
+///
+/// The raw bytes are read and fingerprinted fresh. A leading byte-order mark
+/// is treated as encoding metadata and is not part of the returned text. A
+/// byte sequence that does not decode strictly, or that decodes to control
+/// characters other than tab, line breaks and form feed, is reported as
+/// [`ReadFileError::DecodeFailed`] and the file is left untouched.
+pub fn read_text_file_with_encoding(
+    path: &Path,
+    encoding: TextEncoding,
+) -> Result<LoadedFile, ReadFileError> {
+    let (raw, modified) = read_raw_file(path)?;
+    let text = encodings::decode(encoding, &raw).map_err(|_| ReadFileError::DecodeFailed {
+        path: path.to_path_buf(),
+        encoding,
+    })?;
+    if has_disallowed_controls(&text) {
+        return Err(ReadFileError::DecodeFailed {
+            path: path.to_path_buf(),
+            encoding,
+        });
+    }
+    Ok(build_loaded_file(path, raw, modified, encoding, text))
+}
+
+/// Whether `text` contains control characters that plain text does not allow.
+fn has_disallowed_controls(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0C'))
+}
+
+/// Reads the raw bytes of a file after enforcing directory, size and I/O
+/// checks shared by all load paths. Returns the bytes and the file's last
+/// modification time.
+fn read_raw_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), ReadFileError> {
     let metadata = fs::metadata(path).map_err(|error| map_read_io(path, error))?;
     if metadata.is_dir() {
         return Err(ReadFileError::IsDirectory(path.to_path_buf()));
@@ -423,19 +513,21 @@ pub fn read_text_file(path: &Path) -> Result<LoadedFile, ReadFileError> {
             size: raw.len() as u64,
         });
     }
+    let modified = file_metadata.modified().ok();
+    Ok((raw, modified))
+}
 
-    let (encoding, payload) = detect_encoding(path, &raw)?;
-    let text =
-        std::str::from_utf8(payload).map_err(|_| ReadFileError::InvalidUtf8(path.to_path_buf()))?;
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0C'))
-    {
-        return Err(ReadFileError::Binary(path.to_path_buf()));
-    }
-
-    let line_ending = detect_line_ending(text);
-    let normalized = normalize_newlines(text).into_owned();
+/// Builds the loaded-file value, normalizing line endings and recording the
+/// disk fingerprint of the raw bytes.
+fn build_loaded_file(
+    path: &Path,
+    raw: Vec<u8>,
+    modified: Option<SystemTime>,
+    encoding: TextEncoding,
+    text: String,
+) -> LoadedFile {
+    let line_ending = detect_line_ending(&text);
+    let normalized = normalize_newlines(&text).into_owned();
     let resolved = resolve_target(path);
     let logical_target = resolved
         .as_ref()
@@ -448,31 +540,33 @@ pub fn read_text_file(path: &Path) -> Result<LoadedFile, ReadFileError> {
         .or_else(|| fs::canonicalize(path).ok());
     let fingerprint = DiskFingerprint {
         len: raw.len() as u64,
-        modified: file_metadata.modified().ok(),
+        modified,
         sha256: sha256_bytes(&raw),
         resolved_target,
         logical_target,
     };
-
-    Ok(LoadedFile {
+    LoadedFile {
         text: normalized,
         encoding,
         line_ending,
         fingerprint,
-    })
+    }
 }
 
-/// Writes UTF-8 text safely, replacing `path` only after the new content is on
-/// disk and the destination still satisfies `expectation`.
+/// Writes text safely, replacing `path` only after the new content is on disk
+/// and the destination still satisfies `expectation`.
 ///
-/// Symbolic links and junctions are followed: the resolved target is updated
-/// and the link itself is left untouched. Text is normalized to `\n`
-/// internally, then written with `line_ending` and `encoding`. Existing files
-/// on Windows are replaced with `ReplaceFileW` (preserving DACL, alternate
-/// data streams, hidden attributes and creation time); new files use a
-/// sibling temporary file and rename. On failure the temporary file is
-/// removed and the previous destination is left untouched, except for the
-/// explicit `Replace*` errors that keep it as the only copy of the new text.
+/// The text is encoded first: if a character cannot be represented in
+/// `encoding`, [`SaveError::Unrepresentable`] is returned before any file or
+/// temporary file is touched. Symbolic links and junctions are followed: the
+/// resolved target is updated and the link itself is left untouched. Text is
+/// normalized to `\n` internally, then written with `line_ending` and
+/// `encoding`'s byte-order mark. Existing files on Windows are replaced with
+/// `ReplaceFileW` (preserving DACL, alternate data streams, hidden attributes
+/// and creation time); new files use a sibling temporary file and rename. On
+/// failure the temporary file is removed and the previous destination is left
+/// untouched, except for the explicit `Replace*` errors that keep it as the
+/// only copy of the new text.
 pub fn write_text_file(
     path: &Path,
     text: &str,
@@ -480,7 +574,17 @@ pub fn write_text_file(
     encoding: TextEncoding,
     expectation: SaveExpectation<'_>,
 ) -> Result<DiskFingerprint, SaveError> {
-    let bytes = encode_text(text, line_ending, encoding);
+    let bytes = match encode_text(text, line_ending, encoding) {
+        Ok(bytes) => bytes,
+        Err(report) => {
+            return Err(SaveError::Unrepresentable {
+                path: path.to_path_buf(),
+                encoding: report.encoding,
+                count: report.count,
+                samples: report.samples,
+            });
+        }
+    };
     // Check before creating the temporary file so conflicts are reported even
     // when the folder is healthy, and again just before the atomic replace.
     let first = verify_expectation(path, expectation)?;
@@ -559,32 +663,17 @@ pub fn normalize_newlines(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Encodes normalized text with the requested line endings and optional BOM.
-pub fn encode_text(text: &str, line_ending: LineEnding, encoding: TextEncoding) -> Vec<u8> {
-    let normalized = normalize_newlines(text);
-    let capacity = normalized.len()
-        + match line_ending {
-            LineEnding::Crlf => normalized.bytes().filter(|&b| b == b'\n').count(),
-            LineEnding::Lf => 0,
-        }
-        + usize::from(encoding == TextEncoding::Utf8Bom) * 3;
-    let mut out = Vec::with_capacity(capacity);
-
-    if encoding == TextEncoding::Utf8Bom {
-        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-    }
-    match line_ending {
-        LineEnding::Lf => out.extend_from_slice(normalized.as_bytes()),
-        LineEnding::Crlf => {
-            for (index, segment) in normalized.split('\n').enumerate() {
-                if index > 0 {
-                    out.extend_from_slice(b"\r\n");
-                }
-                out.extend_from_slice(segment.as_bytes());
-            }
-        }
-    }
-    out
+/// Encodes normalized text with the requested line endings, byte-order mark
+/// and encoding.
+///
+/// Returns [`UnrepresentableReport`] without producing bytes when any
+/// character cannot be represented in the chosen encoding.
+pub fn encode_text(
+    text: &str,
+    line_ending: LineEnding,
+    encoding: TextEncoding,
+) -> Result<Vec<u8>, UnrepresentableReport> {
+    encodings::encode(encoding, text, line_ending)
 }
 
 /// Detects whether CRLF or LF dominates a text.
@@ -612,31 +701,6 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
     } else {
         LineEnding::DEFAULT
     }
-}
-
-fn detect_encoding<'a>(
-    path: &Path,
-    raw: &'a [u8],
-) -> Result<(TextEncoding, &'a [u8]), ReadFileError> {
-    if raw.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || raw.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
-        return Err(ReadFileError::UnsupportedEncoding {
-            path: path.to_path_buf(),
-            encoding: "UTF-32",
-        });
-    }
-    if raw.starts_with(&[0xFF, 0xFE]) || raw.starts_with(&[0xFE, 0xFF]) {
-        return Err(ReadFileError::UnsupportedEncoding {
-            path: path.to_path_buf(),
-            encoding: "UTF-16",
-        });
-    }
-    if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return Ok((TextEncoding::Utf8Bom, &raw[3..]));
-    }
-    if raw.contains(&0) {
-        return Err(ReadFileError::Binary(path.to_path_buf()));
-    }
-    Ok((TextEncoding::Utf8, raw))
 }
 
 fn parent_folder(path: &Path) -> &Path {
@@ -1125,7 +1189,7 @@ mod tests {
     fn crlf_is_normalized_and_restored_without_touching_unicode() {
         let normalized = normalize_newlines("Привет\r\nмир 😀\r\n");
         assert_eq!(normalized, "Привет\nмир 😀\n");
-        let bytes = encode_text(&normalized, LineEnding::Crlf, TextEncoding::Utf8);
+        let bytes = encode_text(&normalized, LineEnding::Crlf, TextEncoding::Utf8).unwrap();
         assert_eq!(String::from_utf8(bytes).unwrap(), "Привет\r\nмир 😀\r\n");
     }
 
@@ -1133,7 +1197,7 @@ mod tests {
     fn lone_carriage_returns_are_treated_as_line_breaks() {
         assert_eq!(normalize_newlines("a\rb\r\nc\nd"), "a\nb\nc\nd");
         assert_eq!(
-            encode_text("a\r\nb\rc", LineEnding::Lf, TextEncoding::Utf8),
+            encode_text("a\r\nb\rc", LineEnding::Lf, TextEncoding::Utf8).unwrap(),
             b"a\nb\nc"
         );
     }
@@ -1141,11 +1205,11 @@ mod tests {
     #[test]
     fn utf8_bom_is_added_and_counted_once() {
         assert_eq!(
-            encode_text("hi", LineEnding::Lf, TextEncoding::Utf8Bom),
+            encode_text("hi", LineEnding::Lf, TextEncoding::Utf8Bom).unwrap(),
             b"\xEF\xBB\xBFhi"
         );
         assert_eq!(
-            encode_text("", LineEnding::Lf, TextEncoding::Utf8Bom),
+            encode_text("", LineEnding::Lf, TextEncoding::Utf8Bom).unwrap(),
             b"\xEF\xBB\xBF"
         );
     }
@@ -1161,32 +1225,58 @@ mod tests {
 
     #[test]
     fn unsupported_boms_are_named_before_binary_detection() {
-        let path = Path::new("x.txt");
         assert_eq!(
-            detect_encoding(path, &[0xFF, 0xFE, 0x41, 0x00]).unwrap_err(),
-            ReadFileError::UnsupportedEncoding {
-                path: PathBuf::from("x.txt"),
-                encoding: "UTF-16"
-            }
+            encodings::detect(&[0xFF, 0xFE, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]),
+            Detection::Unsupported("UTF-32")
         );
         assert_eq!(
-            detect_encoding(path, &[0xFF, 0xFE, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]).unwrap_err(),
-            ReadFileError::UnsupportedEncoding {
-                path: PathBuf::from("x.txt"),
-                encoding: "UTF-32"
-            }
+            encodings::detect(&[0xFF, 0xFE, 0x41, 0x00]),
+            Detection::Exact(TextEncoding::Utf16LeBom)
         );
-        assert_eq!(
-            detect_encoding(path, b"abc\0def").unwrap_err(),
-            ReadFileError::Binary(PathBuf::from("x.txt"))
-        );
+        assert_eq!(encodings::detect(b"abc\0def"), Detection::Binary);
+    }
+
+    #[test]
+    fn new_read_and_save_error_messages_name_the_problem() {
+        let path = PathBuf::from(r"C:\Notes\файл.txt");
+        let choice = ReadFileError::EncodingChoice {
+            path: path.clone(),
+            candidates: Vec::new(),
+        };
+        assert!(choice.user_message().contains("Choose an encoding"));
+        let decode = ReadFileError::DecodeFailed {
+            path: path.clone(),
+            encoding: TextEncoding::Windows1251,
+        };
+        assert!(decode.user_message().contains("Windows-1251"));
+        assert!(decode.user_message().contains("cannot be decoded"));
+        let unrepresentable = SaveError::Unrepresentable {
+            path: path.clone(),
+            encoding: TextEncoding::Windows1252,
+            count: 2,
+            samples: vec!['Ж', '\t'],
+        };
+        let message = unrepresentable.user_message();
+        assert!(message.contains("2 characters"));
+        assert!(message.contains("Windows-1252"));
+        assert!(message.contains("'Ж'"));
+        assert!(message.contains("U+0009"));
+        assert!(message.contains("Nothing was saved"));
+        let single = SaveError::Unrepresentable {
+            path,
+            encoding: TextEncoding::Koi8R,
+            count: 1,
+            samples: vec!['№'],
+        };
+        assert!(single.user_message().contains("1 character that"));
     }
 
     #[test]
     fn password_and_url_style_ascii_are_ordinary_text() {
-        let (encoding, payload) = detect_encoding(Path::new("x"), b"p@ss:word = 1").unwrap();
-        assert_eq!(encoding, TextEncoding::Utf8);
-        assert_eq!(payload, b"p@ss:word = 1");
+        assert_eq!(
+            encodings::detect(b"p@ss:word = 1"),
+            Detection::Exact(TextEncoding::Utf8)
+        );
     }
 
     #[cfg(windows)]

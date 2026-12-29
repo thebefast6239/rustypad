@@ -1,5 +1,6 @@
 //! Main window state, menus, dialogs, and the file workflow.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,10 +16,11 @@ use crate::assets::Assets;
 use crate::cli::is_uninstall_invocation;
 use crate::cli::{StartupOptions, parse_startup_args};
 use crate::document::Document;
+use crate::encodings::{DetectionCandidate, TextEncoding};
 use crate::file_dialog;
 use crate::file_io::{
     ConflictKind, LoadedFile, ReadFileError, SaveError, SaveExpectation, normalize_newlines,
-    read_text_file, same_file_path, write_text_file,
+    read_text_file, read_text_file_with_encoding, same_file_path, write_text_file,
 };
 use crate::i18n::{self, Key, Language};
 use crate::look::{self, LookColor, LookEvent, LookWatcher};
@@ -59,6 +61,8 @@ actions!(
         Quit,
         DialogConfirm,
         DialogCancel,
+        DialogUp,
+        DialogDown,
         DismissMenu
     ]
 );
@@ -76,6 +80,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", DismissMenu, Some(ROOT_CONTEXT)),
         KeyBinding::new("enter", DialogConfirm, Some(DIALOG_CONTEXT)),
         KeyBinding::new("escape", DialogCancel, Some(DIALOG_CONTEXT)),
+        KeyBinding::new("up", DialogUp, Some(DIALOG_CONTEXT)),
+        KeyBinding::new("down", DialogDown, Some(DIALOG_CONTEXT)),
         // The editor engine binds Ctrl+Z and Ctrl+Y on Windows; add the other
         // common redo chord without replacing any of its navigation keys.
         KeyBinding::new("ctrl-shift-z", Redo, Some("Input")),
@@ -129,6 +135,9 @@ enum MenuAction {
     FileOpen,
     FileSave,
     FileSaveAs,
+    FileSaveWithEncoding,
+    FileSaveAsUtf8,
+    FileReopenWithEncoding,
     FileExit,
     EditUndo,
     EditRedo,
@@ -173,18 +182,102 @@ struct CloseStep {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingAction {
     CloseStep(CloseStep),
+    ReopenEncoding { tab: TabId },
+}
+
+/// Everything a save attempt carries besides the tab and destination: an
+/// optional target encoding (explicit conversion) and the continuation to run
+/// after a successful write. Both survive Save As picker round-trips and
+/// conflict prompts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SaveRequest {
+    encoding_override: Option<TextEncoding>,
+    continuation: Option<PendingAction>,
+}
+
+/// What an unsaved-changes prompt continues with after the user chooses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UnsavedNext {
+    Close(CloseStep),
+    ReopenEncoding { tab: TabId },
+}
+
+impl UnsavedNext {
+    fn tab(&self) -> TabId {
+        match self {
+            Self::Close(step) => step.tab,
+            Self::ReopenEncoding { tab } => *tab,
+        }
+    }
+}
+
+/// Which list of encodings the chooser offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EncodingMode {
+    Reopen,
+    Save,
+}
+
+impl EncodingMode {
+    fn choices(self) -> &'static [TextEncoding] {
+        match self {
+            Self::Reopen => TextEncoding::REOPEN_CHOICES,
+            Self::Save => TextEncoding::SAVE_CHOICES,
+        }
+    }
+}
+
+/// Initial selection for the Save-mode encoding chooser: the document's
+/// current encoding when it is an offered save choice, otherwise UTF-8
+/// (BOM-less UTF-16 is not offered for saving).
+fn save_mode_initial(encoding: TextEncoding) -> TextEncoding {
+    if TextEncoding::SAVE_CHOICES.contains(&encoding) {
+        encoding
+    } else {
+        TextEncoding::Utf8
+    }
+}
+
+/// A queued batch of files being opened one after another. The batch stays
+/// alive while an ambiguous-encoding dialog waits for the user's choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OpenBatch {
+    startup: bool,
+    errors: Vec<(String, ReadFileError)>,
+    opened_any: bool,
+}
+
+/// What the "Save as UTF-8" button in the unrepresentable-text dialog should
+/// do next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Utf8Rescue {
+    /// The document is already UTF-8 (only the failed save attempt carried
+    /// another encoding override), so a normal save is enough.
+    NormalSave,
+    /// The document uses another encoding and needs conversion confirmation.
+    ConfirmConversion,
+}
+
+/// Chooses the follow-up for "Save as UTF-8" after an unrepresentable save.
+fn utf8_rescue_action(current: TextEncoding) -> Utf8Rescue {
+    if current == TextEncoding::Utf8 {
+        Utf8Rescue::NormalSave
+    } else {
+        Utf8Rescue::ConfirmConversion
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Dialog {
     Unsaved {
-        step: CloseStep,
+        next: UnsavedNext,
     },
     Conflict {
         tab: TabId,
         path: PathBuf,
         kind: ConflictKind,
         continuation: Option<PendingAction>,
+        encoding_override: Option<TextEncoding>,
     },
     StartupOpenError {
         title: String,
@@ -196,6 +289,27 @@ enum Dialog {
     },
     Recovered {
         record: RecoveryRecord,
+    },
+    AmbiguousEncoding {
+        path: PathBuf,
+        candidates: Vec<DetectionCandidate>,
+        selected: Option<TextEncoding>,
+    },
+    EncodingChooser {
+        tab: TabId,
+        mode: EncodingMode,
+        selected: TextEncoding,
+    },
+    ConvertConfirm {
+        tab: TabId,
+        target: TextEncoding,
+        from_chooser: bool,
+    },
+    Unrepresentable {
+        tab: TabId,
+        encoding: TextEncoding,
+        count: usize,
+        samples: Vec<char>,
     },
     #[cfg(windows)]
     TextDefaults,
@@ -279,6 +393,8 @@ pub struct Editor {
     next_tab_id: u64,
     tab_scroll_start: usize,
     dialog: Option<Dialog>,
+    open_queue: VecDeque<PathBuf>,
+    open_batch: Option<OpenBatch>,
     open_menu: Option<MenuKind>,
     picker_busy: bool,
     settings: Settings,
@@ -380,6 +496,8 @@ impl Editor {
             next_tab_id: 0,
             tab_scroll_start: 0,
             dialog: None,
+            open_queue: VecDeque::new(),
+            open_batch: None,
             open_menu: None,
             picker_busy: false,
             settings: state.settings,
@@ -843,10 +961,12 @@ impl Editor {
         }
     }
 
-    /// Opens each path in order. Files already open simply activate their tab.
-    /// A failed path never closes or clears other tabs; failures are collected
-    /// and shown once. At startup, if nothing could be opened, the error dialog
-    /// closes the window when dismissed (preserving the 0.1.1 startup rule).
+    /// Queues each path to open one after another. Files already open simply
+    /// activate their tab. Ambiguous encodings pause the queue until the user
+    /// picks an encoding or cancels that file. A failed path never closes or
+    /// clears other tabs; failures are collected and shown once. At startup,
+    /// if nothing at all could be opened, the error dialog closes the window
+    /// when dismissed (preserving the 0.1.1 startup rule).
     fn open_paths(
         &mut self,
         paths: &[PathBuf],
@@ -854,10 +974,33 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut errors: Vec<(String, ReadFileError)> = Vec::new();
-        let mut opened_any = false;
-        for path in paths {
-            let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        if self.open_batch.is_some() {
+            self.open_queue.extend(paths.iter().cloned());
+            return;
+        }
+        self.open_queue.extend(paths.iter().cloned());
+        self.open_batch = Some(OpenBatch {
+            startup,
+            errors: Vec::new(),
+            opened_any: false,
+        });
+        self.process_open_queue(window, cx);
+    }
+
+    /// Opens queued paths in order until the queue is empty or a file needs an
+    /// explicit encoding choice. Never re-enters while a dialog is open.
+    fn process_open_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_batch.is_none() {
+            return;
+        }
+        loop {
+            if self.dialog.is_some() || self.picker_busy {
+                return;
+            }
+            let Some(path) = self.open_queue.pop_front() else {
+                break;
+            };
+            let absolute = std::path::absolute(&path).unwrap_or(path);
             let existing_index = self.tabs.iter().position(|tab| {
                 tab.document
                     .path
@@ -872,7 +1015,9 @@ impl Editor {
                 OpenDecision::ActivateExisting(index) => {
                     // Already open: activate that tab without reloading.
                     if let Some(id) = self.tab_id_at(index) {
-                        opened_any = true;
+                        if let Some(batch) = self.open_batch.as_mut() {
+                            batch.opened_any = true;
+                        }
                         self.activate_tab(id, window, cx);
                     }
                     continue;
@@ -882,25 +1027,104 @@ impl Editor {
             };
             match read_text_file(&absolute) {
                 Ok(loaded) => {
-                    opened_any = true;
+                    if let Some(batch) = self.open_batch.as_mut() {
+                        batch.opened_any = true;
+                    }
                     self.install_loaded_document(absolute, loaded, reuse_pristine, window, cx);
                 }
-                Err(error) => errors.push((error_file_label(&absolute), error)),
+                Err(ReadFileError::EncodingChoice { path, candidates }) => {
+                    self.open_dialog(
+                        Dialog::AmbiguousEncoding {
+                            path,
+                            candidates,
+                            selected: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                Err(error) => {
+                    if let Some(batch) = self.open_batch.as_mut() {
+                        batch.errors.push((error_file_label(&absolute), error));
+                    }
+                }
             }
         }
+        self.finish_open_batch(window, cx);
+    }
 
-        if errors.is_empty() {
+    /// Shows the collected errors once the queue is empty and drops the batch.
+    /// If every startup path was cancelled in the encoding dialog, the window
+    /// simply stays on its pristine untitled tab without an error dialog.
+    fn finish_open_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(batch) = self.open_batch.take() else {
+            return;
+        };
+        if batch.errors.is_empty() {
             self.refocus_editor(window, cx);
             cx.notify();
             return;
         }
-
         let title = i18n::text(self.language, Key::ErrorOpenTitle).to_string();
-        let message = open_error_message(self.language, &errors);
-        if startup && !opened_any {
+        let message = open_error_message(self.language, &batch.errors);
+        if batch.startup && !batch.opened_any {
             self.open_dialog(Dialog::StartupOpenError { title, message }, window, cx);
         } else {
             self.open_dialog(Dialog::Message { title, message }, window, cx);
+        }
+    }
+
+    fn confirm_ambiguous_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::AmbiguousEncoding {
+            path,
+            selected: Some(encoding),
+            ..
+        }) = self.dialog.clone()
+        else {
+            return;
+        };
+        self.confirm_ambiguous_encoding(path, encoding, window, cx);
+    }
+
+    fn confirm_ambiguous_encoding(
+        &mut self,
+        path: PathBuf,
+        encoding: TextEncoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialog = None;
+        self.open_menu = None;
+        let reuse_pristine = self.active_is_pristine(cx);
+        let mut batch = self.open_batch.take().unwrap_or(OpenBatch {
+            startup: false,
+            errors: Vec::new(),
+            opened_any: false,
+        });
+        match read_text_file_with_encoding(&path, encoding) {
+            Ok(loaded) => {
+                batch.opened_any = true;
+                self.open_batch = Some(batch);
+                self.install_loaded_document(path, loaded, reuse_pristine, window, cx);
+            }
+            Err(error) => {
+                batch.errors.push((error_file_label(&path), error));
+                self.open_batch = Some(batch);
+            }
+        }
+        self.process_open_queue(window, cx);
+    }
+
+    fn cancel_ambiguous_encoding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.process_open_queue(window, cx);
+    }
+
+    fn select_ambiguous_encoding(&mut self, encoding: TextEncoding, cx: &mut Context<Self>) {
+        if let Some(Dialog::AmbiguousEncoding { selected, .. }) = self.dialog.as_mut() {
+            *selected = Some(encoding);
+            cx.notify();
         }
     }
 
@@ -1457,7 +1681,7 @@ impl Editor {
     fn begin_save_as(
         &mut self,
         tab_id: TabId,
-        continuation: Option<PendingAction>,
+        request: SaveRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1493,7 +1717,7 @@ impl Editor {
                     this.picker_busy = false;
                     match picked {
                         Ok(Some(path)) => {
-                            this.save_to_chosen_path(tab_id, path, continuation, window, cx)
+                            this.save_to_chosen_path(tab_id, path, request, window, cx)
                         }
                         Ok(None) => {
                             this.refocus_editor(window, cx);
@@ -1519,13 +1743,21 @@ impl Editor {
         if self.picker_busy {
             return;
         }
-        self.save_tab(self.active, continuation, window, cx);
+        self.save_tab(
+            self.active,
+            SaveRequest {
+                encoding_override: None,
+                continuation,
+            },
+            window,
+            cx,
+        );
     }
 
     fn save_tab(
         &mut self,
         tab_id: TabId,
-        continuation: Option<PendingAction>,
+        request: SaveRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1539,16 +1771,16 @@ impl Editor {
             return;
         };
         if has_target {
-            self.save_current_path(tab_id, continuation, window, cx);
+            self.save_current_path(tab_id, request, window, cx);
         } else {
-            self.begin_save_as(tab_id, continuation, window, cx);
+            self.begin_save_as(tab_id, request, window, cx);
         }
     }
 
     fn save_current_path(
         &mut self,
         tab_id: TabId,
-        continuation: Option<PendingAction>,
+        request: SaveRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1556,14 +1788,14 @@ impl Editor {
             .tab(tab_id)
             .and_then(|tab| Some((tab.document.path.clone()?, tab.document.disk.clone()?)))
         else {
-            self.begin_save_as(tab_id, continuation, window, cx);
+            self.begin_save_as(tab_id, request, window, cx);
             return;
         };
         self.write_path(
             tab_id,
             path,
             SaveExpectation::Match(&fingerprint),
-            continuation,
+            request,
             window,
             cx,
         );
@@ -1573,7 +1805,7 @@ impl Editor {
         &mut self,
         tab_id: TabId,
         path: PathBuf,
-        continuation: Option<PendingAction>,
+        request: SaveRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1588,7 +1820,7 @@ impl Editor {
         {
             // Saving over the file this document came from still goes through
             // the external-change check.
-            self.save_current_path(tab_id, continuation, window, cx);
+            self.save_current_path(tab_id, request, window, cx);
             return;
         }
 
@@ -1599,7 +1831,7 @@ impl Editor {
         } else {
             SaveExpectation::Absent
         };
-        self.write_path(tab_id, absolute, expectation, continuation, window, cx);
+        self.write_path(tab_id, absolute, expectation, request, window, cx);
     }
 
     fn same_as_current_path(&self, tab_id: TabId, candidate: &Path) -> bool {
@@ -1622,18 +1854,21 @@ impl Editor {
         tab_id: TabId,
         path: PathBuf,
         expectation: SaveExpectation<'_>,
-        continuation: Option<PendingAction>,
+        request: SaveRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (encoding, line_ending) = match self.tab(tab_id) {
+        let (current_encoding, line_ending) = match self.tab(tab_id) {
             Some(tab) => (tab.document.encoding, tab.document.line_ending),
             None => return,
         };
+        let encoding = request.encoding_override.unwrap_or(current_encoding);
         let text = self.tab_text(tab_id, cx);
         let saved_text = normalize_newlines(&text).into_owned();
         match write_text_file(&path, &text, line_ending, encoding, expectation) {
             Ok(fingerprint) => {
+                // The new encoding is recorded only after the bytes reached
+                // disk; a failed conversion keeps the previous encoding.
                 if let Some(tab) = self.tab_mut(tab_id) {
                     tab.document
                         .mark_saved(path, saved_text, encoding, fingerprint);
@@ -1646,19 +1881,35 @@ impl Editor {
                     self.sync_window_title(window);
                 }
                 self.ensure_active_tab_visible(window);
-                match continuation {
-                    Some(PendingAction::CloseStep(step)) if step.tab == tab_id => {
-                        self.remove_tab_with_cleanup(tab_id);
-                        self.advance_close_plan(step.remaining, step.close_window, window, cx);
-                    }
-                    Some(PendingAction::CloseStep(_)) | None => {
-                        self.sync_window_title(window);
-                        self.refocus_editor(window, cx);
-                        cx.notify();
-                    }
-                }
+                self.run_pending_after_save(tab_id, request.continuation, window, cx);
             }
-            Err(error) => self.handle_save_error(tab_id, path, error, continuation, window, cx),
+            Err(error) => self.handle_save_error(tab_id, path, error, request, window, cx),
+        }
+    }
+
+    /// Continues whatever requested the save after the bytes were written.
+    fn run_pending_after_save(
+        &mut self,
+        tab_id: TabId,
+        continuation: Option<PendingAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match continuation {
+            Some(PendingAction::CloseStep(step)) if step.tab == tab_id => {
+                self.remove_tab_with_cleanup(tab_id);
+                self.advance_close_plan(step.remaining, step.close_window, window, cx);
+            }
+            Some(PendingAction::ReopenEncoding { tab }) if tab == tab_id => {
+                self.begin_encoding_chooser(tab, EncodingMode::Reopen, window, cx);
+            }
+            Some(PendingAction::CloseStep(_))
+            | Some(PendingAction::ReopenEncoding { .. })
+            | None => {
+                self.sync_window_title(window);
+                self.refocus_editor(window, cx);
+                cx.notify();
+            }
         }
     }
 
@@ -1667,10 +1918,33 @@ impl Editor {
         tab_id: TabId,
         path: PathBuf,
         error: SaveError,
-        continuation: Option<PendingAction>,
+        request: SaveRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Unrepresentable text is refused before any disk access; show the
+        // dedicated dialog (OK / Save as UTF-8) instead of a generic error.
+        let error = match error {
+            SaveError::Unrepresentable {
+                encoding,
+                count,
+                samples,
+                ..
+            } => {
+                self.open_dialog(
+                    Dialog::Unrepresentable {
+                        tab: tab_id,
+                        encoding,
+                        count,
+                        samples,
+                    },
+                    window,
+                    cx,
+                );
+                return;
+            }
+            other => other,
+        };
         if let Some(kind) = error.conflict_kind() {
             if kind == ConflictKind::Retargeted && !self.is_open_document_path(tab_id, &path) {
                 // The chosen Save As link changed while saving. Reloading it
@@ -1687,7 +1961,8 @@ impl Editor {
                     tab: tab_id,
                     path,
                     kind,
-                    continuation,
+                    continuation: request.continuation,
+                    encoding_override: request.encoding_override,
                 },
                 window,
                 cx,
@@ -1729,6 +2004,7 @@ impl Editor {
         &mut self,
         tab_id: TabId,
         path: PathBuf,
+        encoding_override: Option<TextEncoding>,
         continuation: Option<PendingAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1746,7 +2022,10 @@ impl Editor {
             tab_id,
             path,
             SaveExpectation::ConfirmedOverwrite,
-            continuation,
+            SaveRequest {
+                encoding_override,
+                continuation,
+            },
             window,
             cx,
         );
@@ -1770,6 +2049,11 @@ impl Editor {
                     self.remove_tab_with_cleanup(tab_id);
                     self.advance_close_plan(step.remaining, step.close_window, window, cx);
                 }
+                Some(PendingAction::ReopenEncoding { tab }) if tab == tab_id => {
+                    self.ensure_active_tab_visible(window);
+                    self.sync_window_title(window);
+                    self.begin_encoding_chooser(tab, EncodingMode::Reopen, window, cx);
+                }
                 _ => {
                     self.ensure_active_tab_visible(window);
                     self.sync_window_title(window);
@@ -1777,12 +2061,289 @@ impl Editor {
                     cx.notify();
                 }
             },
+            Err(ReadFileError::EncodingChoice { .. }) => {
+                // The changed file is no longer plain UTF-8 or UTF-16 with a
+                // BOM. Abort the save/reload continuation safely: the tab and
+                // its edited content (and recovery snapshot) stay untouched,
+                // and the chooser lets the user pick an encoding. Confirming
+                // reloads through `reload_tab_with_encoding`; cancelling keeps
+                // the current content.
+                self.ensure_active_tab_visible(window);
+                self.sync_window_title(window);
+                self.begin_encoding_chooser(tab_id, EncodingMode::Reopen, window, cx);
+            }
             Err(error) => {
                 let title = i18n::text(self.language, Key::ErrorReloadTitle).to_string();
                 let message = i18n::read_error_message(self.language, &error);
                 self.show_error(&title, message, window, cx);
             }
         }
+    }
+
+    // ------------------------------------------------------------ encodings
+
+    /// Opens the encoding chooser for `tab` in `mode`, starting at the tab's
+    /// current encoding (or UTF-8 for saving when the current encoding is not
+    /// offered as a save choice).
+    fn begin_encoding_chooser(
+        &mut self,
+        tab: TabId,
+        mode: EncodingMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.tab(tab).map(|candidate| candidate.document.encoding) else {
+            self.refocus_editor(window, cx);
+            cx.notify();
+            return;
+        };
+        let selected = match mode {
+            EncodingMode::Save => save_mode_initial(current),
+            EncodingMode::Reopen => {
+                if TextEncoding::REOPEN_CHOICES.contains(&current) {
+                    current
+                } else {
+                    TextEncoding::REOPEN_CHOICES[0]
+                }
+            }
+        };
+        self.open_dialog(
+            Dialog::EncodingChooser {
+                tab,
+                mode,
+                selected,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn select_chooser_encoding(&mut self, encoding: TextEncoding, cx: &mut Context<Self>) {
+        if let Some(Dialog::EncodingChooser { selected, .. }) = self.dialog.as_mut() {
+            *selected = encoding;
+            cx.notify();
+        }
+    }
+
+    fn encoding_chooser_confirm(
+        &mut self,
+        tab: TabId,
+        mode: EncodingMode,
+        selected: TextEncoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match mode {
+            EncodingMode::Reopen => {
+                self.dialog = None;
+                self.open_menu = None;
+                self.reload_tab_with_encoding(tab, selected, window, cx);
+            }
+            EncodingMode::Save => {
+                let Some(current) = self.tab(tab).map(|candidate| candidate.document.encoding)
+                else {
+                    self.close_dialog(window, cx);
+                    return;
+                };
+                if selected == current {
+                    self.dialog = None;
+                    self.open_menu = None;
+                    self.save_tab(tab, SaveRequest::default(), window, cx);
+                } else {
+                    self.open_dialog(
+                        Dialog::ConvertConfirm {
+                            tab,
+                            target: selected,
+                            from_chooser: true,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }
+    }
+
+    fn convert_confirm_save(
+        &mut self,
+        tab: TabId,
+        target: TextEncoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            &self.dialog,
+            Some(Dialog::ConvertConfirm {
+                tab: current_tab,
+                target: current_target,
+                ..
+            }) if *current_tab == tab && *current_target == target
+        ) {
+            return;
+        }
+        self.dialog = None;
+        self.open_menu = None;
+        self.save_tab(
+            tab,
+            SaveRequest {
+                encoding_override: Some(target),
+                continuation: None,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn convert_confirm_cancel(
+        &mut self,
+        tab: TabId,
+        target: TextEncoding,
+        from_chooser: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            &self.dialog,
+            Some(Dialog::ConvertConfirm {
+                tab: current_tab,
+                target: current_target,
+                ..
+            }) if *current_tab == tab && *current_target == target
+        ) {
+            return;
+        }
+        if from_chooser {
+            self.open_dialog(
+                Dialog::EncodingChooser {
+                    tab,
+                    mode: EncodingMode::Save,
+                    selected: target,
+                },
+                window,
+                cx,
+            );
+        } else {
+            self.close_dialog(window, cx);
+        }
+    }
+
+    fn unrepresentable_save_as_utf8(
+        &mut self,
+        tab: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab(tab).is_none()
+            || !matches!(
+                self.dialog,
+                Some(Dialog::Unrepresentable { tab: current, .. }) if current == tab
+            )
+        {
+            return;
+        }
+        let Some(current) = self.tab(tab).map(|candidate| candidate.document.encoding) else {
+            return;
+        };
+        match utf8_rescue_action(current) {
+            Utf8Rescue::NormalSave => {
+                // The document is already UTF-8; only the failed save attempt
+                // had a different encoding override. Run the normal save flow.
+                self.dialog = None;
+                self.open_menu = None;
+                self.save_tab(tab, SaveRequest::default(), window, cx);
+            }
+            Utf8Rescue::ConfirmConversion => {
+                self.open_dialog(
+                    Dialog::ConvertConfirm {
+                        tab,
+                        target: TextEncoding::Utf8,
+                        from_chooser: false,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// File -> Reopen with Encoding. A clean tab opens the chooser directly; a
+    /// modified tab asks about unsaved changes first.
+    fn request_reopen_with_encoding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        self.open_menu = None;
+        let tab = self.active;
+        let Some((has_path, modified)) = self
+            .tab(tab)
+            .map(|candidate| (candidate.document.path.is_some(), candidate.modified))
+        else {
+            return;
+        };
+        if !has_path {
+            self.refocus_editor(window, cx);
+            cx.notify();
+            return;
+        }
+        if modified {
+            // Protect the text before the prompt is shown.
+            let _ = self.flush_recovery_sync(tab, cx);
+            self.open_dialog(
+                Dialog::Unsaved {
+                    next: UnsavedNext::ReopenEncoding { tab },
+                },
+                window,
+                cx,
+            );
+        } else {
+            self.begin_encoding_chooser(tab, EncodingMode::Reopen, window, cx);
+        }
+    }
+
+    fn reload_tab_with_encoding(
+        &mut self,
+        tab_id: TabId,
+        encoding: TextEncoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.tab(tab_id).and_then(|tab| tab.document.path.clone()) else {
+            self.refocus_editor(window, cx);
+            cx.notify();
+            return;
+        };
+        let absolute = std::path::absolute(&path).unwrap_or(path);
+        match read_text_file_with_encoding(&absolute, encoding) {
+            Ok(loaded) => {
+                let document = Document::from_loaded(absolute, loaded);
+                let text = document.saved_text.clone();
+                if let Some(tab) = self.tab_mut(tab_id) {
+                    tab.document = document;
+                    tab.modified = false;
+                }
+                self.clear_recovery_sync(tab_id);
+                self.set_tab_text(tab_id, &text, window, cx);
+                if self.active == tab_id {
+                    self.sync_window_title(window);
+                }
+                self.ensure_active_tab_visible(window);
+                self.refocus_editor(window, cx);
+                cx.notify();
+            }
+            Err(error) => {
+                let title = i18n::text(self.language, Key::ErrorOpenTitle).to_string();
+                let message = i18n::read_error_message(self.language, &error);
+                self.show_error(&title, message, window, cx);
+            }
+        }
+    }
+
+    fn status_encoding_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        let active = self.active;
+        self.begin_encoding_chooser(active, EncodingMode::Save, window, cx);
     }
 
     // ------------------------------------------------------------ tab closing
@@ -1855,11 +2416,11 @@ impl Editor {
             self.flush_modified_tabs(&flush_ids, cx);
             self.open_dialog(
                 Dialog::Unsaved {
-                    step: CloseStep {
+                    next: UnsavedNext::Close(CloseStep {
                         tab: next,
                         remaining: rest,
                         close_window,
-                    },
+                    }),
                 },
                 window,
                 cx,
@@ -1906,11 +2467,11 @@ impl Editor {
             self.activate_tab(tab_id, window, cx);
             self.open_dialog(
                 Dialog::Unsaved {
-                    step: CloseStep {
+                    next: UnsavedNext::Close(CloseStep {
                         tab: tab_id,
                         remaining: Vec::new(),
                         close_window: false,
-                    },
+                    }),
                 },
                 window,
                 cx,
@@ -1941,11 +2502,11 @@ impl Editor {
         self.flush_modified_tabs(&ids, cx);
         self.open_dialog(
             Dialog::Unsaved {
-                step: CloseStep {
+                next: UnsavedNext::Close(CloseStep {
                     tab: first,
                     remaining,
                     close_window: true,
-                },
+                }),
             },
             window,
             cx,
@@ -1965,23 +2526,50 @@ impl Editor {
         }
     }
 
-    fn unsaved_save(&mut self, step: CloseStep, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(&self.dialog, Some(Dialog::Unsaved { step: current }) if *current == step) {
+    fn unsaved_save(&mut self, next: UnsavedNext, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(&self.dialog, Some(Dialog::Unsaved { next: current }) if *current == next) {
             return;
         }
-        let tab_id = step.tab;
+        let tab_id = next.tab();
+        let continuation = match next {
+            UnsavedNext::Close(step) => PendingAction::CloseStep(step),
+            UnsavedNext::ReopenEncoding { tab } => PendingAction::ReopenEncoding { tab },
+        };
         self.dialog = None;
         self.open_menu = None;
-        self.save_tab(tab_id, Some(PendingAction::CloseStep(step)), window, cx);
+        self.save_tab(
+            tab_id,
+            SaveRequest {
+                encoding_override: None,
+                continuation: Some(continuation),
+            },
+            window,
+            cx,
+        );
     }
 
-    fn unsaved_discard(&mut self, step: CloseStep, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(&self.dialog, Some(Dialog::Unsaved { step: current }) if *current == step) {
+    fn unsaved_discard(&mut self, next: UnsavedNext, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(&self.dialog, Some(Dialog::Unsaved { next: current }) if *current == next) {
             return;
         }
-        self.dialog = None;
-        self.remove_tab_with_cleanup(step.tab);
-        self.advance_close_plan(step.remaining, step.close_window, window, cx);
+        match next {
+            UnsavedNext::Close(step) => {
+                self.dialog = None;
+                self.remove_tab_with_cleanup(step.tab);
+                self.advance_close_plan(step.remaining, step.close_window, window, cx);
+            }
+            UnsavedNext::ReopenEncoding { tab } => {
+                self.dialog = None;
+                self.open_menu = None;
+                // Don't Save must not touch the document yet: the edits and the
+                // recovery snapshot stay exactly as they are until a reopen
+                // with a chosen encoding succeeds. Cancelling the chooser keeps
+                // the content and recovery copy intact; `reload_tab_with_encoding`
+                // replaces the text, marks the tab unmodified and clears recovery
+                // only after the fresh read and decode succeed.
+                self.begin_encoding_chooser(tab, EncodingMode::Reopen, window, cx);
+            }
+        }
     }
 
     // ------------------------------------------------------------ actions
@@ -2012,7 +2600,7 @@ impl Editor {
     ) {
         if self.can_use_document_actions() {
             let active = self.active;
-            self.begin_save_as(active, None, window, cx);
+            self.begin_save_as(active, SaveRequest::default(), window, cx);
         }
     }
 
@@ -2043,9 +2631,19 @@ impl Editor {
 
     fn dialog_confirm(&mut self, _: &DialogConfirm, window: &mut Window, cx: &mut Context<Self>) {
         match self.dialog.clone() {
-            Some(Dialog::Unsaved { step }) => self.unsaved_save(step, window, cx),
+            Some(Dialog::Unsaved { next }) => self.unsaved_save(next, window, cx),
             Some(Dialog::Conflict { .. }) => self.cancel_dialog(window, cx),
             Some(Dialog::Recovered { record }) => self.restore_recovered(record, window, cx),
+            Some(Dialog::AmbiguousEncoding { .. }) => self.confirm_ambiguous_current(window, cx),
+            Some(Dialog::EncodingChooser {
+                tab,
+                mode,
+                selected,
+            }) => self.encoding_chooser_confirm(tab, mode, selected, window, cx),
+            Some(Dialog::ConvertConfirm { tab, target, .. }) => {
+                self.convert_confirm_save(tab, target, window, cx)
+            }
+            Some(Dialog::Unrepresentable { .. }) => self.close_dialog(window, cx),
             #[cfg(windows)]
             Some(Dialog::TextDefaults) => self.close_dialog(window, cx),
             Some(Dialog::StartupOpenError { .. } | Dialog::Message { .. } | Dialog::About) => {
@@ -2056,12 +2654,92 @@ impl Editor {
     }
 
     fn dialog_cancel(&mut self, _: &DialogCancel, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.dialog, Some(Dialog::Recovered { .. })) {
-            // "Not Now" keeps the snapshot for the next start.
-            self.close_dialog(window, cx);
-        } else {
-            self.cancel_dialog(window, cx);
+        match self.dialog.clone() {
+            Some(Dialog::Recovered { .. }) => {
+                // "Not Now" keeps the snapshot for the next start.
+                self.close_dialog(window, cx);
+            }
+            Some(Dialog::AmbiguousEncoding { .. }) => {
+                self.cancel_ambiguous_encoding(window, cx);
+            }
+            Some(Dialog::ConvertConfirm {
+                tab,
+                target,
+                from_chooser,
+            }) => {
+                self.convert_confirm_cancel(tab, target, from_chooser, window, cx);
+            }
+            Some(Dialog::Unrepresentable { .. }) => self.close_dialog(window, cx),
+            _ => self.cancel_dialog(window, cx),
         }
+    }
+
+    fn on_dialog_up(&mut self, _: &DialogUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_dialog_selection(false, cx);
+    }
+
+    fn on_dialog_down(&mut self, _: &DialogDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_dialog_selection(true, cx);
+    }
+
+    /// Moves the highlighted choice in dialogs that carry a selectable list.
+    /// Ambiguous-encoding dialogs start with no selection; Up/Down selects the
+    /// last/first candidate, so keyboard users can open without a mouse.
+    fn move_dialog_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        match dialog {
+            Dialog::AmbiguousEncoding {
+                candidates,
+                selected,
+                ..
+            } => {
+                if candidates.is_empty() {
+                    return;
+                }
+                let len = candidates.len();
+                let index = match selected {
+                    Some(current) => candidates
+                        .iter()
+                        .position(|candidate| candidate.encoding == *current)
+                        .map_or(if down { 0 } else { len - 1 }, |index| {
+                            if down {
+                                (index + 1) % len
+                            } else {
+                                (index + len - 1) % len
+                            }
+                        }),
+                    None => {
+                        if down {
+                            0
+                        } else {
+                            len - 1
+                        }
+                    }
+                };
+                *selected = Some(candidates[index].encoding);
+            }
+            Dialog::EncodingChooser { mode, selected, .. } => {
+                let choices = mode.choices();
+                if choices.is_empty() {
+                    return;
+                }
+                let len = choices.len();
+                let index = choices
+                    .iter()
+                    .position(|choice| choice == selected)
+                    .unwrap_or(0);
+                let next = if down {
+                    (index + 1) % len
+                } else {
+                    (index + len - 1) % len
+                };
+                *selected = choices[next];
+            }
+            _ => return,
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------------ menus
@@ -2109,7 +2787,32 @@ impl Editor {
             MenuAction::FileSave => self.request_save(None, window, cx),
             MenuAction::FileSaveAs => {
                 let active = self.active;
-                self.begin_save_as(active, None, window, cx);
+                self.begin_save_as(active, SaveRequest::default(), window, cx);
+            }
+            MenuAction::FileSaveWithEncoding => {
+                let active = self.active;
+                self.begin_encoding_chooser(active, EncodingMode::Save, window, cx);
+            }
+            MenuAction::FileSaveAsUtf8 => {
+                let tab = self.active;
+                if let Some(current) = self.tab(tab).map(|candidate| candidate.document.encoding) {
+                    if current == TextEncoding::Utf8 {
+                        self.request_save(None, window, cx);
+                    } else {
+                        self.open_dialog(
+                            Dialog::ConvertConfirm {
+                                tab,
+                                target: TextEncoding::Utf8,
+                                from_chooser: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+            MenuAction::FileReopenWithEncoding => {
+                self.request_reopen_with_encoding(window, cx);
             }
             MenuAction::FileExit => self.request_close_window(window, cx),
             MenuAction::EditUndo => self.dispatch_editor_action(Box::new(Undo), window, cx),
@@ -2225,6 +2928,21 @@ impl Editor {
                     i18n::text(l, Key::ItemSaveAs),
                     Some("Ctrl+Shift+S"),
                     MenuAction::FileSaveAs,
+                ),
+                item(
+                    i18n::text(l, Key::ItemSaveWithEncoding),
+                    None,
+                    MenuAction::FileSaveWithEncoding,
+                ),
+                item(
+                    i18n::text(l, Key::ItemSaveAsUtf8),
+                    None,
+                    MenuAction::FileSaveAsUtf8,
+                ),
+                item(
+                    i18n::text(l, Key::ItemReopenWithEncoding),
+                    None,
+                    MenuAction::FileReopenWithEncoding,
                 ),
                 MenuRow::Separator,
                 item(
@@ -2490,5 +3208,58 @@ mod tests {
             "план.txt"
         );
         assert_eq!(error_file_label(Path::new(r"C:\")), r"C:\");
+    }
+
+    #[test]
+    fn utf8_rescue_skips_confirmation_only_for_existing_utf8_documents() {
+        assert_eq!(
+            utf8_rescue_action(TextEncoding::Utf8),
+            Utf8Rescue::NormalSave
+        );
+        for encoding in [
+            TextEncoding::Utf8Bom,
+            TextEncoding::Utf16LeBom,
+            TextEncoding::Utf16BeBom,
+            TextEncoding::Utf16Le,
+            TextEncoding::Utf16Be,
+            TextEncoding::Windows1251,
+            TextEncoding::Windows1252,
+            TextEncoding::Cp866,
+            TextEncoding::Koi8R,
+        ] {
+            assert_eq!(
+                utf8_rescue_action(encoding),
+                Utf8Rescue::ConfirmConversion,
+                "{encoding:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn save_mode_choices_and_initial_selection_cover_encoding_rules() {
+        assert_eq!(EncodingMode::Save.choices(), TextEncoding::SAVE_CHOICES);
+        assert_eq!(EncodingMode::Reopen.choices(), TextEncoding::REOPEN_CHOICES);
+        assert_eq!(save_mode_initial(TextEncoding::Utf8), TextEncoding::Utf8);
+        assert_eq!(
+            save_mode_initial(TextEncoding::Utf8Bom),
+            TextEncoding::Utf8Bom
+        );
+        assert_eq!(
+            save_mode_initial(TextEncoding::Utf16LeBom),
+            TextEncoding::Utf16LeBom
+        );
+        assert_eq!(
+            save_mode_initial(TextEncoding::Windows1251),
+            TextEncoding::Windows1251
+        );
+        assert_eq!(
+            save_mode_initial(TextEncoding::Utf16Le),
+            TextEncoding::Utf8,
+            "BOM-less UTF-16 is not a save choice and falls back to UTF-8"
+        );
+        assert_eq!(save_mode_initial(TextEncoding::Utf16Be), TextEncoding::Utf8);
+        for encoding in TextEncoding::SAVE_CHOICES {
+            assert_eq!(save_mode_initial(*encoding), *encoding);
+        }
     }
 }

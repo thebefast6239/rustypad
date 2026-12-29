@@ -224,22 +224,6 @@ fn binary_files_are_refused_and_left_untouched() {
             ReadFileError::Binary(Default::default()),
         ),
         (
-            "utf16le.txt",
-            b"\xFF\xFEH\0i\0",
-            ReadFileError::UnsupportedEncoding {
-                path: Default::default(),
-                encoding: "UTF-16",
-            },
-        ),
-        (
-            "utf16be.txt",
-            b"\xFE\xFF\0H\0i",
-            ReadFileError::UnsupportedEncoding {
-                path: Default::default(),
-                encoding: "UTF-16",
-            },
-        ),
-        (
             "utf32le.txt",
             b"\xFF\xFE\0\0H\0\0\0",
             ReadFileError::UnsupportedEncoding {
@@ -248,9 +232,12 @@ fn binary_files_are_refused_and_left_untouched() {
             },
         ),
         (
-            "cp1251.txt",
-            b"\xCF\xF0\xE8\xE2\xE5\xF2",
-            ReadFileError::InvalidUtf8(Default::default()),
+            "utf32be.txt",
+            b"\0\0\xFE\xFF\0\0\0H",
+            ReadFileError::UnsupportedEncoding {
+                path: Default::default(),
+                encoding: "UTF-32",
+            },
         ),
     ];
 
@@ -273,6 +260,69 @@ fn binary_files_are_refused_and_left_untouched() {
         );
         assert!(!error.user_message().is_empty());
     }
+}
+
+#[test]
+fn utf16_with_bom_files_load_and_round_trip_byte_for_byte() {
+    let dir = TempDir::new("utf16-bom");
+    let text = "Hello, мир! 😀\n";
+    let mut le = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        le.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut be = vec![0xFE, 0xFF];
+    for unit in text.encode_utf16() {
+        be.extend_from_slice(&unit.to_be_bytes());
+    }
+    for (name, bytes, encoding) in [
+        ("le.txt", le, TextEncoding::Utf16LeBom),
+        ("be.txt", be, TextEncoding::Utf16BeBom),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, &bytes).unwrap();
+        let loaded = read_text_file(&path).expect("UTF-16 with BOM should load");
+        assert_eq!(loaded.encoding, encoding, "case {name}");
+        assert_eq!(loaded.text, text, "case {name}");
+        assert_eq!(loaded.line_ending, LineEnding::Lf, "case {name}");
+        write_text_file(
+            &path,
+            &loaded.text,
+            loaded.line_ending,
+            loaded.encoding,
+            SaveExpectation::Match(&loaded.fingerprint),
+        )
+        .expect("save with the same encoding should succeed");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "case {name}");
+    }
+}
+
+#[test]
+fn legacy_bytes_ask_for_an_encoding_on_windows_only() {
+    let dir = TempDir::new("legacy-encoding-choice");
+    let path = dir.join("cp1251.txt");
+    let bytes = b"\xCF\xF0\xE8\xE2\xE5\xF2";
+    fs::write(&path, bytes).unwrap();
+    let error = read_text_file(&path).unwrap_err();
+    #[cfg(windows)]
+    {
+        let ReadFileError::EncodingChoice {
+            path: error_path,
+            candidates,
+        } = error
+        else {
+            panic!("expected EncodingChoice, got {error:?}");
+        };
+        assert_eq!(error_path, path);
+        assert!(!candidates.is_empty());
+        assert_eq!(candidates[0].encoding, TextEncoding::Windows1251);
+        assert_eq!(candidates[0].preview, "Привет");
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(error, ReadFileError::InvalidUtf8(path.clone()));
+    }
+    assert_eq!(fs::read(&path).unwrap(), bytes, "the file is untouched");
+    assert!(!read_text_file(&path).unwrap_err().user_message().is_empty());
 }
 
 #[test]

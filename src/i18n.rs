@@ -4,6 +4,7 @@
 //! unknown language codes; Russian is provided as a first-class translation.
 //! Document contents are never translated or passed through this module.
 
+use crate::encodings::{TextEncoding, format_sample};
 use crate::file_io::{MAX_FILE_SIZE_LABEL, ReadFileError, SaveError};
 
 /// A supported interface language.
@@ -85,6 +86,12 @@ pub enum Key {
     ItemSave,
     /// Save As menu item.
     ItemSaveAs,
+    /// Save with Encoding menu item.
+    ItemSaveWithEncoding,
+    /// Save as UTF-8 menu item (also used as the save-as-UTF-8 button).
+    ItemSaveAsUtf8,
+    /// Reopen with Encoding menu item.
+    ItemReopenWithEncoding,
     /// Exit menu item.
     ItemExit,
     /// Undo menu item.
@@ -159,6 +166,10 @@ pub enum Key {
     ButtonDiscard,
     /// Not Now button.
     ButtonNotNow,
+    /// Open button (encoding chooser for an ambiguous file).
+    ButtonOpen,
+    /// Reopen button (encoding chooser for reopening from disk).
+    ButtonReopen,
     /// About slogan.
     AboutSlogan,
     /// About body text.
@@ -209,6 +220,42 @@ pub enum Key {
     FilterTextFiles,
     /// Native file dialog all-files filter label.
     FilterAllFiles,
+    /// Encoding chooser dialog title.
+    EncodingTitle,
+    /// Note in the reopen encoding chooser.
+    EncodingReopenNote,
+    /// Note in the save encoding chooser.
+    EncodingSaveNote,
+    /// Current-encoding marker in the encoding chooser.
+    EncodingCurrent,
+    /// Preview caption for decoded candidate text.
+    EncodingPreview,
+    /// Preview placeholder for an empty first line.
+    EncodingPreviewEmpty,
+    /// Encoding hint: UTF-8.
+    EncodingHintUtf8,
+    /// Encoding hint: UTF-8 with BOM.
+    EncodingHintUtf8Bom,
+    /// Encoding hint: UTF-16 LE with BOM.
+    EncodingHintUtf16Le,
+    /// Encoding hint: UTF-16 BE with BOM.
+    EncodingHintUtf16Be,
+    /// Encoding hint: UTF-16 LE without BOM.
+    EncodingHintUtf16LeNoBom,
+    /// Encoding hint: UTF-16 BE without BOM.
+    EncodingHintUtf16BeNoBom,
+    /// Encoding hint: Windows-1251.
+    EncodingHintWindows1251,
+    /// Encoding hint: Windows-1252.
+    EncodingHintWindows1252,
+    /// Encoding hint: CP866.
+    EncodingHintCp866,
+    /// Encoding hint: KOI8-R.
+    EncodingHintKoi8R,
+    /// Ambiguous-encoding dialog title.
+    EncodingAmbiguousTitle,
+    /// Conversion confirmation dialog title.
+    ConvertConfirmTitle,
 }
 
 impl Key {
@@ -222,6 +269,9 @@ impl Key {
         Key::ItemOpen,
         Key::ItemSave,
         Key::ItemSaveAs,
+        Key::ItemSaveWithEncoding,
+        Key::ItemSaveAsUtf8,
+        Key::ItemReopenWithEncoding,
         Key::ItemExit,
         Key::ItemUndo,
         Key::ItemRedo,
@@ -263,6 +313,8 @@ impl Key {
         Key::ButtonRestore,
         Key::ButtonDiscard,
         Key::ButtonNotNow,
+        Key::ButtonOpen,
+        Key::ButtonReopen,
         Key::AboutSlogan,
         Key::AboutBody,
         Key::RecoveryTitle,
@@ -288,6 +340,24 @@ impl Key {
         Key::DialogSaveAsTitle,
         Key::FilterTextFiles,
         Key::FilterAllFiles,
+        Key::EncodingTitle,
+        Key::EncodingReopenNote,
+        Key::EncodingSaveNote,
+        Key::EncodingCurrent,
+        Key::EncodingPreview,
+        Key::EncodingPreviewEmpty,
+        Key::EncodingHintUtf8,
+        Key::EncodingHintUtf8Bom,
+        Key::EncodingHintUtf16Le,
+        Key::EncodingHintUtf16Be,
+        Key::EncodingHintUtf16LeNoBom,
+        Key::EncodingHintUtf16BeNoBom,
+        Key::EncodingHintWindows1251,
+        Key::EncodingHintWindows1252,
+        Key::EncodingHintCp866,
+        Key::EncodingHintKoi8R,
+        Key::EncodingAmbiguousTitle,
+        Key::ConvertConfirmTitle,
     ];
 }
 
@@ -312,6 +382,12 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, ItemSave) => "Сохранить",
         (En, ItemSaveAs) => "Save As…",
         (Ru, ItemSaveAs) => "Сохранить как…",
+        (En, ItemSaveWithEncoding) => "Save with Encoding…",
+        (Ru, ItemSaveWithEncoding) => "Сохранить в кодировке…",
+        (En, ItemSaveAsUtf8) => "Save as UTF-8",
+        (Ru, ItemSaveAsUtf8) => "Сохранить как UTF-8",
+        (En, ItemReopenWithEncoding) => "Reopen with Encoding…",
+        (Ru, ItemReopenWithEncoding) => "Открыть заново в кодировке…",
         (En, ItemExit) => "Exit",
         (Ru, ItemExit) => "Выход",
         (En, ItemUndo) => "Undo",
@@ -410,6 +486,10 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, ButtonDiscard) => "Удалить",
         (En, ButtonNotNow) => "Not Now",
         (Ru, ButtonNotNow) => "Не сейчас",
+        (En, ButtonOpen) => "Open",
+        (Ru, ButtonOpen) => "Открыть",
+        (En, ButtonReopen) => "Reopen",
+        (Ru, ButtonReopen) => "Открыть заново",
         (En, AboutSlogan) => "Lightweight. Native. Simple.",
         (Ru, AboutSlogan) => "Лёгкий. Нативный. Простой.",
         (En, AboutBody) => {
@@ -488,6 +568,42 @@ pub fn text(language: Language, key: Key) -> &'static str {
         }
         (En, FilterAllFiles) => "All files (*.*)",
         (Ru, FilterAllFiles) => "Все файлы (*.*)",
+        (En, EncodingTitle) => "Choose Encoding",
+        (Ru, EncodingTitle) => "Выбор кодировки",
+        (En, EncodingReopenNote) => "The file on disk is not changed.",
+        (Ru, EncodingReopenNote) => "Файл на диске не изменится.",
+        (En, EncodingSaveNote) => "The whole document will be saved in the chosen encoding.",
+        (Ru, EncodingSaveNote) => "Документ будет полностью сохранён в выбранной кодировке.",
+        (En, EncodingCurrent) => "Current",
+        (Ru, EncodingCurrent) => "Текущая",
+        (En, EncodingPreview) => "Preview",
+        (Ru, EncodingPreview) => "Образец",
+        (En, EncodingPreviewEmpty) => "Empty line",
+        (Ru, EncodingPreviewEmpty) => "Пустая строка",
+        (En, EncodingHintUtf8) => "Standard text encoding",
+        (Ru, EncodingHintUtf8) => "Стандартная текстовая кодировка",
+        (En, EncodingHintUtf8Bom) => "UTF-8 with byte order mark (older Windows apps)",
+        (Ru, EncodingHintUtf8Bom) => "UTF-8 с меткой порядка байтов (старые программы Windows)",
+        (En, EncodingHintUtf16Le) => "Unicode for Windows",
+        (Ru, EncodingHintUtf16Le) => "Unicode для Windows",
+        (En, EncodingHintUtf16Be) => "Unicode, big-endian",
+        (Ru, EncodingHintUtf16Be) => "Unicode, старший байт впереди",
+        (En, EncodingHintUtf16LeNoBom) => "UTF-16 little-endian without BOM",
+        (Ru, EncodingHintUtf16LeNoBom) => "UTF-16, младший байт впереди, без BOM",
+        (En, EncodingHintUtf16BeNoBom) => "UTF-16 big-endian without BOM",
+        (Ru, EncodingHintUtf16BeNoBom) => "UTF-16, старший байт впереди, без BOM",
+        (En, EncodingHintWindows1251) => "Cyrillic (legacy)",
+        (Ru, EncodingHintWindows1251) => "Кириллица (устаревшая)",
+        (En, EncodingHintWindows1252) => "Western European (legacy)",
+        (Ru, EncodingHintWindows1252) => "Западноевропейская (устаревшая)",
+        (En, EncodingHintCp866) => "DOS Cyrillic (legacy)",
+        (Ru, EncodingHintCp866) => "Кириллица DOS (устаревшая)",
+        (En, EncodingHintKoi8R) => "KOI8-R Cyrillic (legacy)",
+        (Ru, EncodingHintKoi8R) => "Кириллица KOI8-R (устаревшая)",
+        (En, EncodingAmbiguousTitle) => "Which encoding is this file in?",
+        (Ru, EncodingAmbiguousTitle) => "В какой кодировке этот файл?",
+        (En, ConvertConfirmTitle) => "Save in another encoding?",
+        (Ru, ConvertConfirmTitle) => "Сохранить в другой кодировке?",
     }
 }
 
@@ -595,6 +711,148 @@ pub fn cursor_label(language: Language, line: usize, column: usize) -> String {
     }
 }
 
+/// Short localized description for an encoding in a chooser row.
+pub fn encoding_hint(language: Language, encoding: TextEncoding) -> &'static str {
+    use TextEncoding::*;
+    let key = match encoding {
+        Utf8 => Key::EncodingHintUtf8,
+        Utf8Bom => Key::EncodingHintUtf8Bom,
+        Utf16LeBom => Key::EncodingHintUtf16Le,
+        Utf16BeBom => Key::EncodingHintUtf16Be,
+        Utf16Le => Key::EncodingHintUtf16LeNoBom,
+        Utf16Be => Key::EncodingHintUtf16BeNoBom,
+        Windows1251 => Key::EncodingHintWindows1251,
+        Windows1252 => Key::EncodingHintWindows1252,
+        Cp866 => Key::EncodingHintCp866,
+        Koi8R => Key::EncodingHintKoi8R,
+    };
+    text(language, key)
+}
+
+/// Prompt of the encoding chooser when reopening a file from disk.
+pub fn encoding_prompt_reopen(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("Reopen “{name}” from disk using:"),
+        Language::Ru => format!("Заново открыть файл «{name}» с диска в кодировке:"),
+    }
+}
+
+/// Prompt of the encoding chooser when saving a document.
+pub fn encoding_prompt_save(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("Save “{name}” using:"),
+        Language::Ru => format!("Сохранить файл «{name}» в кодировке:"),
+    }
+}
+
+/// Explanation for a file whose bytes fit legacy or BOM-less UTF-16 encodings.
+pub fn encoding_ambiguous_message(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!(
+            "\"{name}\" is not plain UTF-8 text. Its bytes fit a legacy code page or BOM-less UTF-16, so rustypad did not guess. Pick the encoding whose preview looks readable. The file is not changed."
+        ),
+        Language::Ru => format!(
+            "Файл «{name}» не является обычным текстом UTF-8. Его байты подходят под устаревшую кодировку или UTF-16 без BOM, поэтому rustypad не стал угадывать. Выберите кодировку, в которой образец читается. Файл не изменяется."
+        ),
+    }
+}
+
+/// Confirmation message before saving a document in a different encoding.
+pub fn convert_confirm_message(
+    language: Language,
+    name: &str,
+    current: TextEncoding,
+    target: TextEncoding,
+    existing_target: bool,
+) -> String {
+    let current = current.label();
+    let target = target.label();
+    match (language, existing_target) {
+        (Language::En, true) => format!(
+            "\"{name}\" is currently saved in {current}. The whole document will be saved in {target} instead. The existing file will be replaced; to keep a copy in the current encoding, choose Cancel and use Save As."
+        ),
+        (Language::En, false) => format!(
+            "\"{name}\" will be saved in {target} instead of {current}. The whole document will be written in the new encoding. Choose Cancel to keep the current encoding."
+        ),
+        (Language::Ru, true) => format!(
+            "Файл «{name}» сейчас сохранён в кодировке {current}. Весь документ будет сохранён в кодировке {target}. Существующий файл будет заменён; чтобы сохранить копию в текущей кодировке, нажмите «Отмена» и используйте «Сохранить как»."
+        ),
+        (Language::Ru, false) => format!(
+            "Документ «{name}» будет сохранён в кодировке {target} вместо {current}. Весь текст будет записан в новой кодировке. Нажмите «Отмена», чтобы оставить текущую кодировку."
+        ),
+    }
+}
+
+/// Title shown when a save failed because the text does not fit the encoding.
+pub fn encoding_not_representable_title(language: Language, encoding: TextEncoding) -> String {
+    let label = encoding.label();
+    match language {
+        Language::En => format!("Couldn't save in {label}"),
+        Language::Ru => format!("Не удалось сохранить в кодировке {label}"),
+    }
+}
+
+/// Message shown when a save failed because the text does not fit the
+/// encoding: total count and up to three distinct sample characters.
+pub fn encoding_not_representable_message(
+    language: Language,
+    encoding: TextEncoding,
+    count: usize,
+    samples: &[char],
+) -> String {
+    let sample_list = samples
+        .iter()
+        .map(|&c| format_sample(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let label = encoding.label();
+    match language {
+        Language::En => {
+            let noun = if count == 1 {
+                "character"
+            } else {
+                "characters"
+            };
+            let example = if sample_list.is_empty() {
+                String::new()
+            } else {
+                format!(", for example: {sample_list}")
+            };
+            format!(
+                "The text contains {count} {noun} that cannot be saved in {label}{example}. Nothing was saved, and the file on disk is unchanged."
+            )
+        }
+        Language::Ru => {
+            let (noun, pronoun) = match russian_plural_category(count) {
+                1 => ("символ", "который"),
+                2 => ("символа", "которые"),
+                _ => ("символов", "которые"),
+            };
+            let example = if sample_list.is_empty() {
+                String::new()
+            } else {
+                format!(", например: {sample_list}")
+            };
+            format!(
+                "В тексте есть {count} {noun}, {pronoun} нельзя сохранить в кодировке {label}{example}. Ничего не сохранено, файл на диске не изменён."
+            )
+        }
+    }
+}
+
+/// Russian noun plural category: 1 = one, 2 = few (2–4), 0 = many.
+fn russian_plural_category(count: usize) -> u8 {
+    let mod10 = count % 10;
+    let mod100 = count % 100;
+    if mod10 == 1 && mod100 != 11 {
+        1
+    } else if (2..=4).contains(&mod10) && !(12..=14).contains(&mod100) {
+        2
+    } else {
+        0
+    }
+}
+
 /// Localized explanation for a file-open error.
 pub fn read_error_message(language: Language, error: &ReadFileError) -> String {
     match language {
@@ -629,6 +887,15 @@ pub fn read_error_message(language: Language, error: &ReadFileError) -> String {
             ),
             ReadFileError::InvalidUtf8(path) => format!(
                 "Файл не является корректным UTF-8 и может использовать другую кодировку.\n\n{}\n\nrustypad не стал его открывать или преобразовывать, поэтому исходный файл не тронут.",
+                path.display()
+            ),
+            ReadFileError::EncodingChoice { path, .. } => format!(
+                "Файл не в UTF-8: он использует устаревшую кодировку или UTF-16 без BOM.\n\n{}\n\nВыберите кодировку, чтобы открыть его. Файл не изменялся.",
+                path.display()
+            ),
+            ReadFileError::DecodeFailed { path, encoding } => format!(
+                "Файл не удалось декодировать в выбранной кодировке ({}).\n\n{}\n\nФайл не изменялся. Выберите другую кодировку и попробуйте снова.",
+                encoding.label(),
                 path.display()
             ),
             ReadFileError::Io { path, message } => format!(
@@ -690,6 +957,12 @@ pub fn save_error_message(language: Language, error: &SaveError) -> String {
                 path.display(),
                 temp.display()
             ),
+            SaveError::Unrepresentable {
+                encoding,
+                count,
+                samples,
+                ..
+            } => encoding_not_representable_message(language, *encoding, *count, samples),
             SaveError::Io { path, message } => format!(
                 "Не удалось сохранить файл.\n\n{}\n\n{message}",
                 path.display()
@@ -762,6 +1035,97 @@ mod tests {
         ] {
             assert_ne!(text(Language::En, key), text(Language::Ru, key));
         }
+    }
+
+    #[test]
+    fn encoding_messages_are_localized_and_name_encodings_and_samples() {
+        for language in [Language::En, Language::Ru] {
+            for encoding in TextEncoding::ALL {
+                assert!(!encoding_hint(language, *encoding).trim().is_empty());
+                assert!(
+                    !encoding_not_representable_title(language, *encoding)
+                        .trim()
+                        .is_empty()
+                );
+            }
+            assert!(encoding_prompt_reopen(language, "a.txt").contains("a.txt"));
+            assert!(encoding_prompt_save(language, "a.txt").contains("a.txt"));
+            assert!(encoding_ambiguous_message(language, "a.txt").contains("a.txt"));
+            let convert = convert_confirm_message(
+                language,
+                "a.txt",
+                TextEncoding::Utf8,
+                TextEncoding::Windows1251,
+                true,
+            );
+            assert!(
+                convert.contains("a.txt")
+                    && convert.contains("UTF-8")
+                    && convert.contains("Windows-1251")
+            );
+            let convert_new = convert_confirm_message(
+                language,
+                "Untitled",
+                TextEncoding::Utf8,
+                TextEncoding::Utf16LeBom,
+                false,
+            );
+            assert!(convert_new.contains("UTF-16 LE"));
+            let message = encoding_not_representable_message(
+                language,
+                TextEncoding::Windows1252,
+                6,
+                &['П', 'р', 'и'],
+            );
+            assert!(message.contains("6") && message.contains("Windows-1252"));
+            assert!(message.contains('П') && message.contains('р'));
+            let read_choice = ReadFileError::EncodingChoice {
+                path: std::path::PathBuf::from("a.txt"),
+                candidates: Vec::new(),
+            };
+            assert!(read_error_message(language, &read_choice).contains("a.txt"));
+            let decode = ReadFileError::DecodeFailed {
+                path: std::path::PathBuf::from("a.txt"),
+                encoding: TextEncoding::Windows1251,
+            };
+            assert!(read_error_message(language, &decode).contains("Windows-1251"));
+            let save = SaveError::Unrepresentable {
+                path: std::path::PathBuf::from("a.txt"),
+                encoding: TextEncoding::Windows1252,
+                count: 2,
+                samples: vec!['Ж'],
+            };
+            assert!(save_error_message(language, &save).contains("Windows-1252"));
+            assert!(
+                encoding_not_representable_message(language, TextEncoding::Windows1252, 1, &['Ж'])
+                    .contains('Ж')
+            );
+        }
+        let en_one =
+            encoding_not_representable_message(Language::En, TextEncoding::Windows1252, 1, &['Ж']);
+        assert!(en_one.contains("1 character that"));
+        let en_many =
+            encoding_not_representable_message(Language::En, TextEncoding::Windows1252, 5, &['Ж']);
+        assert!(en_many.contains("5 characters that"));
+        let ru_one =
+            encoding_not_representable_message(Language::Ru, TextEncoding::Windows1252, 1, &['Ж']);
+        assert!(ru_one.contains("1 символ, который"));
+        let ru_few =
+            encoding_not_representable_message(Language::Ru, TextEncoding::Windows1252, 2, &['Ж']);
+        assert!(ru_few.contains("2 символа, которые"));
+        let ru_many =
+            encoding_not_representable_message(Language::Ru, TextEncoding::Windows1252, 5, &['Ж']);
+        assert!(ru_many.contains("5 символов, которые"));
+        let ru_eleven =
+            encoding_not_representable_message(Language::Ru, TextEncoding::Windows1252, 11, &['Ж']);
+        assert!(ru_eleven.contains("11 символов, которые"));
+        let ru_twenty_one =
+            encoding_not_representable_message(Language::Ru, TextEncoding::Windows1252, 21, &['Ж']);
+        assert!(ru_twenty_one.contains("21 символ, который"));
+        assert_ne!(
+            encoding_not_representable_message(Language::En, TextEncoding::Cp866, 1, &['Ж']),
+            encoding_not_representable_message(Language::Ru, TextEncoding::Cp866, 1, &['Ж'])
+        );
     }
 
     #[test]

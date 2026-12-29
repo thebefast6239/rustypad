@@ -2,12 +2,13 @@
 //! and dialogs.
 
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, FontWeight, IntoElement, MouseButton,
+    AnyElement, BoxShadow, ClickEvent, Context, FontWeight, IntoElement, MouseButton,
     ParentElement, Pixels, Render, SharedString, Stateful, Styled, Window, WindowControlArea, div,
     font, prelude::*, px, relative, rgb, svg,
 };
 use gpui_component::input::Textarea;
 
+use crate::encodings;
 use crate::file_io::ConflictKind;
 use crate::i18n::{self, Key};
 use crate::theme::Palette;
@@ -15,8 +16,8 @@ use crate::workspace;
 
 use super::{
     APP_NAME, BASE_EDITOR_SIZE, BASE_UI_SIZE, ButtonKind, CAPTION_BUTTON_WIDTH, DIALOG_CONTEXT,
-    Dialog, Editor, MenuKind, MenuRow, ROOT_CONTEXT, RecoveryDialogError, STATUSBAR_HEIGHT,
-    TOPBAR_HEIGHT, TabId,
+    Dialog, Editor, EncodingMode, MenuKind, MenuRow, ROOT_CONTEXT, RecoveryDialogError,
+    STATUSBAR_HEIGHT, TOPBAR_HEIGHT, TabId,
 };
 
 const TABBAR_HEIGHT: f32 = 34.0;
@@ -602,7 +603,7 @@ impl Editor {
 
     // ------------------------------------------------------------ status bar
 
-    fn render_statusbar(&self, p: Palette, cx: &App) -> AnyElement {
+    fn render_statusbar(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let s = p.scale;
         let l = self.language;
         let active_tab = self.active_tab();
@@ -680,7 +681,29 @@ impl Editor {
             )
             .child(div().whitespace_nowrap().child(cursor_label))
             .child(separator())
-            .child(div().whitespace_nowrap().child(encoding_label))
+            .child(
+                div()
+                    .id("status-encoding")
+                    .h_full()
+                    .px(px(6.0 * s))
+                    .rounded(px(4.0 * s))
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .text_color(p.text_secondary)
+                    .hover(move |style| style.bg(p.hover).text_color(p.text))
+                    .active(move |style| style.bg(p.pressed).text_color(p.text))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.status_encoding_clicked(window, cx);
+                        }),
+                    )
+                    .child(encoding_label),
+            )
             .child(separator())
             .child(div().whitespace_nowrap().child(line_ending_label))
             .child(separator());
@@ -855,7 +878,30 @@ impl Editor {
             .into_any_element()
     }
 
-    fn render_dialog(&self, dialog: Dialog, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// Renders the active modal dialog. Encoding dialogs have their own
+    /// selectable-list layout; the remaining dialogs share the standard card.
+    fn render_dialog(
+        &self,
+        dialog: Dialog,
+        window: &Window,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match &dialog {
+            Dialog::AmbiguousEncoding { .. }
+            | Dialog::EncodingChooser { .. }
+            | Dialog::ConvertConfirm { .. }
+            | Dialog::Unrepresentable { .. } => self.render_encoding_dialog(dialog, window, p, cx),
+            _ => self.render_standard_dialog(dialog, p, cx),
+        }
+    }
+
+    fn render_standard_dialog(
+        &self,
+        dialog: Dialog,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let s = p.scale;
         let l = self.language;
         let btn = |id: &'static str, key: Key, kind: ButtonKind| {
@@ -867,14 +913,15 @@ impl Editor {
             Option<&'static str>,
             AnyElement,
         ) = match dialog {
-            Dialog::Unsaved { step } => {
+            Dialog::Unsaved { next } => {
+                let tab = next.tab();
                 let name = self
-                    .tab(step.tab)
-                    .map(|tab| self.tab_display_name(tab))
+                    .tab(tab)
+                    .map(|candidate| self.tab_display_name(candidate))
                     .unwrap_or_else(|| i18n::text(l, Key::Untitled).to_string());
                 let recovery_failed = self
-                    .tab(step.tab)
-                    .is_some_and(|tab| tab.recovery.write_failed);
+                    .tab(tab)
+                    .is_some_and(|candidate| candidate.recovery.write_failed);
                 let cancel = btn(
                     "dialog-unsaved-cancel",
                     Key::ButtonCancel,
@@ -883,18 +930,18 @@ impl Editor {
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.cancel_dialog(window, cx);
                 }));
-                let discard_step = step.clone();
+                let discard_next = next.clone();
                 let discard = btn(
                     "dialog-unsaved-discard",
                     Key::ButtonDontSave,
                     ButtonKind::Secondary,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.unsaved_discard(discard_step.clone(), window, cx);
+                    this.unsaved_discard(discard_next.clone(), window, cx);
                 }));
                 let save = btn("dialog-unsaved-save", Key::ButtonSave, ButtonKind::Primary)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.unsaved_save(step.clone(), window, cx);
+                        this.unsaved_save(next.clone(), window, cx);
                     }));
                 (
                     i18n::unsaved_title(l, &name),
@@ -912,6 +959,7 @@ impl Editor {
                 path,
                 kind,
                 continuation,
+                encoding_override,
             } => {
                 let name = path.file_name().map_or_else(
                     || path.display().to_string(),
@@ -988,6 +1036,7 @@ impl Editor {
                             this.conflict_overwrite(
                                 tab,
                                 overwrite_path.clone(),
+                                encoding_override,
                                 overwrite_continuation.clone(),
                                 window,
                                 cx,
@@ -997,6 +1046,13 @@ impl Editor {
                     button_list.push(overwrite.into_any_element());
                 }
                 (title, message, None, dialog_buttons(button_list))
+            }
+            // These variants are dispatched to render_encoding_dialog above.
+            Dialog::AmbiguousEncoding { .. }
+            | Dialog::EncodingChooser { .. }
+            | Dialog::ConvertConfirm { .. }
+            | Dialog::Unrepresentable { .. } => {
+                return div().into_any_element();
             }
             Dialog::StartupOpenError { title, message } | Dialog::Message { title, message } => {
                 let ok = btn("dialog-error-ok", Key::ButtonOk, ButtonKind::Primary).on_click(
@@ -1169,6 +1225,399 @@ impl Editor {
             .child(card)
             .into_any_element()
     }
+
+    /// Modal dialogs that carry an encoding choice or an unrepresentable-text
+    /// report: candidate previews, the encoding chooser and conversion
+    /// confirmation. Uses the same card shell, scaled by the semantic palette.
+    fn render_encoding_dialog(
+        &self,
+        dialog: Dialog,
+        window: &Window,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = p.scale;
+        let l = self.language;
+        let (title, message, note, extra, buttons, width, scrollable): (
+            String,
+            String,
+            Option<String>,
+            Option<AnyElement>,
+            AnyElement,
+            f32,
+            bool,
+        ) = match dialog {
+            Dialog::AmbiguousEncoding {
+                path,
+                candidates,
+                selected,
+            } => {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let mut list = div()
+                    .id("ambiguous-candidate-list")
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0 * s))
+                    .min_h_0()
+                    .overflow_y_scroll();
+                for (index, candidate) in candidates.iter().enumerate() {
+                    let is_selected = selected == Some(candidate.encoding);
+                    let encoding = candidate.encoding;
+                    let preview = encodings::preview_line(&candidate.preview);
+                    let preview_text = if preview.is_empty() {
+                        i18n::text(l, Key::EncodingPreviewEmpty).to_string()
+                    } else {
+                        preview
+                    };
+                    let mut block = div()
+                        .id(("ambiguous-candidate", index))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0 * s))
+                        .p(px(6.0 * s))
+                        .rounded(px(6.0 * s))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.select_ambiguous_encoding(encoding, cx);
+                        }));
+                    if is_selected {
+                        block = block.bg(p.hover);
+                    } else {
+                        block = block.hover(move |style| style.bg(p.hover));
+                    }
+                    let row = div()
+                        .h(px(32.0 * s))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0 * s))
+                        .child(radio_indicator(is_selected, p))
+                        .child(
+                            div()
+                                .text_size(px(12.5 * s))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child(encoding.label()),
+                        );
+                    let preview_box = div()
+                        .ml(px(26.0 * s))
+                        .px(px(8.0 * s))
+                        .py(px(4.0 * s))
+                        .rounded(px(4.0 * s))
+                        .bg(p.content_bg())
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(11.5 * s))
+                        .text_color(p.text_secondary)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(preview_text);
+                    block = block.child(row).child(preview_box);
+                    list = list.child(block);
+                }
+                let cancel = styled_button(
+                    "dialog-ambiguous-cancel",
+                    i18n::text(l, Key::ButtonCancel),
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.cancel_ambiguous_encoding(window, cx);
+                }));
+                let open = if selected.is_some() {
+                    styled_button(
+                        "dialog-ambiguous-open",
+                        i18n::text(l, Key::ButtonOpen),
+                        ButtonKind::Primary,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.confirm_ambiguous_current(window, cx);
+                    }))
+                    .into_any_element()
+                } else {
+                    disabled_button("dialog-ambiguous-open", i18n::text(l, Key::ButtonOpen), p)
+                };
+                (
+                    i18n::text(l, Key::EncodingAmbiguousTitle).to_string(),
+                    i18n::encoding_ambiguous_message(l, &name),
+                    None,
+                    Some(list.into_any_element()),
+                    dialog_buttons(vec![cancel.into_any_element(), open]),
+                    560.0,
+                    true,
+                )
+            }
+            Dialog::EncodingChooser {
+                tab,
+                mode,
+                selected,
+            } => {
+                let name = self
+                    .tab(tab)
+                    .map(|candidate| self.tab_display_name(candidate))
+                    .unwrap_or_else(|| i18n::text(l, Key::Untitled).to_string());
+                let current = self.tab(tab).map(|candidate| candidate.document.encoding);
+                let choices = mode.choices();
+                let mut list = div()
+                    .id("encoding-choice-list")
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0 * s))
+                    .min_h_0()
+                    .overflow_y_scroll();
+                for (index, encoding) in choices.iter().copied().enumerate() {
+                    let is_selected = encoding == selected;
+                    let is_current = current == Some(encoding);
+                    let mut row = div()
+                        .id(("encoding-choice", index))
+                        .h(px(32.0 * s))
+                        .px(px(6.0 * s))
+                        .rounded(px(5.0 * s))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0 * s))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.select_chooser_encoding(encoding, cx);
+                        }));
+                    if is_selected {
+                        row = row.bg(p.hover);
+                    } else {
+                        row = row.hover(move |style| style.bg(p.hover));
+                    }
+                    row = row
+                        .child(radio_indicator(is_selected, p))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.5 * s))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child(encoding.label()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(px(11.5 * s))
+                                .text_color(p.text_tertiary)
+                                .child(i18n::encoding_hint(l, encoding)),
+                        );
+                    if is_current {
+                        row = row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.5 * s))
+                                .text_color(p.text_secondary)
+                                .child(i18n::text(l, Key::EncodingCurrent)),
+                        );
+                    }
+                    list = list.child(row);
+                }
+                let prompt = match mode {
+                    EncodingMode::Reopen => i18n::encoding_prompt_reopen(l, &name),
+                    EncodingMode::Save => i18n::encoding_prompt_save(l, &name),
+                };
+                let note = match mode {
+                    EncodingMode::Reopen => i18n::text(l, Key::EncodingReopenNote),
+                    EncodingMode::Save => i18n::text(l, Key::EncodingSaveNote),
+                };
+                let cancel = styled_button(
+                    "dialog-encoding-cancel",
+                    i18n::text(l, Key::ButtonCancel),
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_dialog(window, cx);
+                }));
+                let confirm_label = match mode {
+                    EncodingMode::Reopen => i18n::text(l, Key::ButtonReopen),
+                    EncodingMode::Save => i18n::text(l, Key::ButtonSave),
+                };
+                let confirm = styled_button(
+                    "dialog-encoding-confirm",
+                    confirm_label,
+                    ButtonKind::Primary,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.encoding_chooser_confirm(tab, mode, selected, window, cx);
+                }));
+                (
+                    i18n::text(l, Key::EncodingTitle).to_string(),
+                    prompt,
+                    Some(note.to_string()),
+                    Some(list.into_any_element()),
+                    dialog_buttons(vec![cancel.into_any_element(), confirm.into_any_element()]),
+                    460.0,
+                    true,
+                )
+            }
+            Dialog::ConvertConfirm {
+                tab,
+                target,
+                from_chooser,
+            } => {
+                let (name, current, has_path) = self
+                    .tab(tab)
+                    .map(|candidate| {
+                        (
+                            self.tab_display_name(candidate),
+                            candidate.document.encoding,
+                            candidate.document.path.is_some(),
+                        )
+                    })
+                    .unwrap_or_else(|| (i18n::text(l, Key::Untitled).to_string(), target, false));
+                let cancel = styled_button(
+                    "dialog-convert-cancel",
+                    i18n::text(l, Key::ButtonCancel),
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.convert_confirm_cancel(tab, target, from_chooser, window, cx);
+                }));
+                let save = styled_button(
+                    "dialog-convert-save",
+                    i18n::text(l, Key::ButtonSave),
+                    ButtonKind::Primary,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.convert_confirm_save(tab, target, window, cx);
+                }));
+                (
+                    i18n::text(l, Key::ConvertConfirmTitle).to_string(),
+                    i18n::convert_confirm_message(l, &name, current, target, has_path),
+                    None,
+                    None,
+                    dialog_buttons(vec![cancel.into_any_element(), save.into_any_element()]),
+                    520.0,
+                    false,
+                )
+            }
+            Dialog::Unrepresentable {
+                tab,
+                encoding,
+                count,
+                samples,
+            } => {
+                let save_utf8 = styled_button(
+                    "dialog-unrepr-utf8",
+                    i18n::text(l, Key::ItemSaveAsUtf8),
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.unrepresentable_save_as_utf8(tab, window, cx);
+                }));
+                let ok = styled_button(
+                    "dialog-unrepr-ok",
+                    i18n::text(l, Key::ButtonOk),
+                    ButtonKind::Primary,
+                    p,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_dialog(window, cx);
+                }));
+                (
+                    i18n::encoding_not_representable_title(l, encoding),
+                    i18n::encoding_not_representable_message(l, encoding, count, &samples),
+                    None,
+                    None,
+                    dialog_buttons(vec![save_utf8.into_any_element(), ok.into_any_element()]),
+                    520.0,
+                    false,
+                )
+            }
+            _ => return div().into_any_element(),
+        };
+
+        let viewport_height = f32::from(window.viewport_size().height);
+        let mut card = div()
+            .id("dialog-card")
+            .key_context(DIALOG_CONTEXT)
+            .track_focus(&self.dialog_focus)
+            .occlude()
+            .w(px(width * s))
+            .when(scrollable, |style| {
+                style
+                    .max_h(px((viewport_height - 48.0 * s).max(180.0 * s)))
+                    .overflow_hidden()
+            })
+            .bg(p.card_bg())
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(12.0 * s))
+            .shadow(vec![BoxShadow {
+                color: gpui::rgba(0x00000080).into(),
+                offset: gpui::point(px(0.0), px(8.0 * s)),
+                blur_radius: px(28.0 * s),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .p(px(22.0 * s))
+            .flex()
+            .flex_col()
+            .gap(px(12.0 * s))
+            .text_color(p.text)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(16.0 * s))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .text_size(px(BASE_UI_SIZE * s))
+                    .line_height(relative(1.5))
+                    .text_color(p.text_secondary)
+                    .child(message),
+            );
+        if let Some(note) = note {
+            card = card.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .text_size(px(11.5 * s))
+                    .line_height(relative(1.4))
+                    .text_color(p.text_tertiary)
+                    .child(note),
+            );
+        }
+        if let Some(extra) = extra {
+            card = card.child(extra);
+        }
+        let card = card
+            .child(div().flex_shrink_0().h(px(2.0 * s)))
+            .child(buttons);
+
+        div()
+            .id("dialog-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(p.backdrop)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card)
+            .into_any_element()
+    }
 }
 
 struct TitleLayout {
@@ -1205,6 +1654,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::dialog_confirm))
             .on_action(cx.listener(Self::dialog_cancel))
+            .on_action(cx.listener(Self::on_dialog_up))
+            .on_action(cx.listener(Self::on_dialog_down))
             .on_action(cx.listener(Self::on_dismiss_menu))
             .child(self.render_titlebar(window, p, &layout, cx))
             .child(self.render_tab_strip(window, p, cx))
@@ -1218,7 +1669,7 @@ impl Render for Editor {
         };
 
         if let Some(dialog) = self.dialog.clone() {
-            root.child(self.render_dialog(dialog, p, cx))
+            root.child(self.render_dialog(dialog, window, p, cx))
         } else {
             root
         }
@@ -1251,9 +1702,51 @@ fn dialog_buttons(buttons: Vec<AnyElement>) -> AnyElement {
         .w_full()
         .flex()
         .flex_wrap()
+        .flex_shrink_0()
         .justify_end()
         .gap(px(8.0))
         .children(buttons)
+        .into_any_element()
+}
+
+/// Radio indicator for selectable dialog rows: 16×s ring with an 8×s accent
+/// dot when selected.
+fn radio_indicator(selected: bool, p: Palette) -> AnyElement {
+    let s = p.scale;
+    div()
+        .size(px(16.0 * s))
+        .rounded_full()
+        .border_1()
+        .border_color(if selected { p.accent } else { p.border })
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .when(selected, |style| {
+            style.child(div().size(px(8.0 * s)).rounded_full().bg(p.accent))
+        })
+        .into_any_element()
+}
+
+/// Disabled primary button: neutral shell, tertiary text, no hover or click.
+fn disabled_button(id: &'static str, label: impl Into<SharedString>, p: Palette) -> AnyElement {
+    let s = p.scale;
+    div()
+        .id(id)
+        .h(px(32.0 * s))
+        .px(px(14.0 * s))
+        .rounded(px(6.0 * s))
+        .border_1()
+        .border_color(p.border)
+        .bg(p.hover)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .text_size(px(BASE_UI_SIZE * s))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.text_tertiary)
+        .child(label.into())
         .into_any_element()
 }
 
