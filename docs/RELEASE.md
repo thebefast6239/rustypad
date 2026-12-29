@@ -7,6 +7,50 @@ kept locally, ignored by Git, and are not part of the public repository.
 
 ## Readiness stages (never merge them)
 
+**Current repository state (2026-12-29): version 0.1.2 is a local release
+candidate only.** `Cargo.toml`/`Cargo.lock` root/`assets/windows/rustypad.rc`
+are 0.1.2 (`4795261`; final code HEAD `73584a0`); all commits are local and
+not pushed; no tag, public CI run, GitHub Release, official ZIP, VirusTotal
+link or catalog PR exists for 0.1.2. The latest public release and catalog
+listing remain **0.1.1**. Local 0.1.2 Stage A evidence (candidate): `check.bat`
+exit 0; `cargo test --locked` reports **480 passed** = 355 lib + 17
+`encodings` + 41 `file_io` + 10 `language` + 10 `recent` + 16 `recovery` + 7
+`session` + 8 `settings` + 11 `startup` + 5 `theme_contrast`, with **11
+file-symlink test bodies skipped locally** (`SKIP ... Windows error 1314`; **469
+executed locally**; public CI not yet run for 0.1.2, so they are not verified
+for 0.1.2 in any environment yet); **final QA on the 0.1.2 build (HEAD
+`73584a0`; release exe 17,378,304 B, VERSIONINFO 0.1.2, SHA-256
+`031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`): ALL PASS,
+no defects** — final E2E `test-tabs-e2e.ps1` 11/11,
+`test-recovery-e2e.ps1` 11/11, new `test-ui-e2e.ps1` 25/25 (`E2E_UI_OK`, no
+flakes/retries; earlier 25/25 on `bd37eb3` in PS 5.1 ×2, `.bat`, PS 7.7.1);
+de-DE discard recheck 9/9 (fr-FR `Supprimer` spot-check PASS, 125% fits, no
+missing glyphs); startup/Open error real GUI checks 28/28 (single missing path
+Enter/Escape/OK/WM_CLOSE/X EN; multi-path both orders, valid tab clean, one
+localized error, modal WM_CLOSE ignored, dismiss keeps doc editable, Don't
+Save exits 0 original unchanged; RU quick pass); earlier GUI QA for
+keyboard/a11y, 49 languages (22/22 scenarios, 49/49 startup smoke, 19 layouts,
+live switches), find wrap 28/28 passed; honest limit: native File→Open dialog
+failure not automated (in-session message path covered by multi-path batch
+error + structured-notice tests; body verified visually, not as UIA text
+node); curated 18 owner screenshots staged in local `dist\screenshots-0.1.2\`
+(tracked `docs/screenshots/` remain 0.1.1 until owner approval); `package.bat` local build
+`dist\rustypad-0.1.2-x64.zip` **7,120,196 bytes**, SHA-256
+`bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`
+(`origin: local-build`, local-only, never catalog values); `addon-check.bat`
+exit 0, Stage A PASS, Stages B/C `[----]` locally; M9 integration checks
+(scripts parse, offline catalog fixtures incl. `-LegacyRemovalReviewed`,
+isolated `--uninstall` exit 0 with real HKCU untouched, host patch rebased to
+`bf12bb79` with apply check OK but full host compile/tests NOT run); fresh
+upstream check (`main` `bf12bb79`, `addons.json` 34 entries, `rustypad` still
+0.1.1, no settings/editor API, no old-host uninstall gate). **Owner steps
+before release:** review; push `main`; tag `v0.1.2`; coordinate the legacy
+`uninstall` hazard with the RustyFiles maintainer before adding
+`"uninstall": "--uninstall"` to the catalog entry (unpatched hosts run the live
+catalog's `uninstall` against installed 0.1.0/0.1.1); then the steps below
+(real release, VirusTotal, `prepare-addon-entry.ps1`, catalog tests, public
+HTTPS/real update verification, catalog PR).
+
 - **Stage A — Local Add-on Ready**: local implementation, tests, isolated stand
   checks, local package (`origin: local-build`), documentation. rustypad 0.1.0
   passed this stage. **0.1.1 — Fixes and integration** (repository version
@@ -380,14 +424,83 @@ artifact and becomes the release body.
   --force` when it is missing, different or undetermined, then re-checks.
   `scripts/check.ps1` runs `cargo audit` only with version 0.23.0 and marks the
   check failed (telling the owner to run `setup.bat`) otherwise.
-- Current audit result (2026-12-28, 0.1.1 release): exit 0, 0 vulnerabilities,
+- Current audit result (2026-12-29 local `check.bat` for the 0.1.2 candidate;
+  same result as the 2026-12-28 0.1.1 release): exit 0, 0 vulnerabilities,
   two allowed warnings for unmaintained transitive crates `paste 1.0.15`
   (RUSTSEC-2024-0436) and `ttf-parser 0.25.1` (RUSTSEC-2026-0192) with no fixed
-  versions. Bumping the pin is a separate reviewed change.
+  versions. Bumping the pin is a separate reviewed change. Public CI has not
+  run for 0.1.2.
 
 ### Verification status
 
-**0.1.1 public release (verified 2026-12-28):**
+**0.1.2 local release candidate (verified 2026-12-29; NOT public):**
+
+- Version 0.1.2 (`Cargo.toml`, `Cargo.lock` root, Windows `VERSIONINFO`
+  `0,1,2,0`; bump `4795261`; final code HEAD `73584a0`); local `main` not
+  pushed; no tag/release/CI/catalog entry for 0.1.2. Latest public release and
+  catalog listing remain 0.1.1 (facts below kept as history).
+- Local checks: `check.bat` (`RUSTYPAD_NO_PAUSE=1`) exit 0 (fmt/check/clippy
+  `-D warnings`/tests/debug+release builds/`cargo audit` 0.23.0 exit 0, 0
+  vulnerabilities, two allowed warnings `paste 1.0.15`, `ttf-parser 0.25.1`);
+  log `.agent/reports/0.1.2-final-check.log`. `cargo test --locked` reports
+  **480 passed** = 355 lib + 17 `encodings` + 41 `file_io` + 10 `language` + 10
+  `recent` + 16 `recovery` + 7 `session` + 8 `settings` + 11 `startup` + 5
+  `theme_contrast`; `--nocapture` shows 11 `SKIP ... Windows error 1314` lines
+  (469 executed locally). The 11 file-symlink bodies have not run in public CI
+  for 0.1.2 yet.
+- Local package: `package.bat` exit 0 (release build) —
+  `dist\rustypad-0.1.2-x64.zip`, **7,120,196 bytes**, SHA-256
+  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+  `.sha256` 89 bytes, `package-manifest.json`, `rustypad-256.png`; exe
+  `VERSIONINFO` 0.1.2. **Local-only; never catalog values.** `addon-check.bat`
+  exit 0: Stage A PASS, Stages B/C `[----]` locally (no public
+  `release-metadata.json`; catalog entry is 0.1.1).
+- **Final QA on the 0.1.2 build (HEAD `73584a0`; release exe 17,378,304 B,
+  VERSIONINFO 0.1.2, SHA-256
+  `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`): ALL
+  PASS, no defects.** Final E2E (interactive desktop, not in `check.bat`/CI):
+  tabs 11/11 (`E2E_TABS_OK`), recovery 11/11 (`E2E_RECOVERY_OK`), UI E2E
+  25/25 (`E2E_UI_OK`, no flakes/retries, all processes stopped; earlier 25/25
+  on `bd37eb3`, PS 5.1 ×2, `.bat`, PS 7.7.1). de-DE discard recheck 9/9
+  (`Nicht jetzt | Löschen | Wiederherstellen`, `Löschen` == ButtonDelete; Not
+  Now keeps snapshot/original; Löschen removes snapshot, original unchanged;
+  fits at 125%; fr-FR `Supprimer` spot-check PASS; no missing glyphs).
+  Startup/Open error real GUI checks 28/28: single missing path exits cleanly
+  via Enter/Escape/OK/WM_CLOSE/X (EN); multi-path both orders (`missing valid`,
+  `valid missing`, EN) open valid tab clean, one localized single-error dialog,
+  WM_CLOSE ignored while modal, dismiss keeps doc editable (typed marker,
+  exact snapshot, title `*valid.txt`), Don't Save exits 0 original unchanged;
+  RU quick pass (`Не удалось открыть файл`/`ОК`, WM_CLOSE ignored, Escape
+  dismisses, typing works, localized unsaved dialog, exit 0). Honest limit:
+  native File→Open dialog failure not automated; in-session message path
+  covered by multi-path batch error + structured-notice tests, body verified
+  visually (not a UIA text node). Real GUI QA passed keyboard/a11y after fixes
+  (Space key-up leak fixed `96d5b86`), 49 languages (22/22 look scenarios, live
+  `de→fr→zh-Hans→ar→ru`, 19 layout sheets, 49/49 startup smoke), find
+  narrow-scaled wrap 28/28, discard wording. Curated owner screenshots: 18 PNGs
+  captured in QA evidence (`ui-verify-0.1.2-final-7c1e3b9a\owner-screens\`),
+  staged for owner review in local gitignored `dist\screenshots-0.1.2\`;
+  tracked `docs/screenshots/` remain 0.1.1 until approved.
+- Integration/M9: scripts parse PS 5.1/7; `prepare-addon-entry.ps1` offline
+  fixtures pass incl. `-LegacyRemovalReviewed` gate and preserved
+  `locales.zh-Hans`; isolated `--uninstall` twice exit 0 without touching real
+  HKCU; host patch rebased to `bf12bb79` (`64d4a40`) with apply check + rustfmt
+  OK, full host compile/tests NOT run; fresh upstream check at `bf12bb79`
+  (`addons.json` 145,025 B, 34 entries, `rustypad` index 23 unchanged 0.1.1
+  with `locales.zh-Hans`, no `uninstall`; no generic settings/editor API; no
+  upstream uninstall gate). Reports:
+  `.agent/reports/0.1.2-pr-assessment.md`, `.agent/reports/0.1.2-final-check.log`,
+  `.agent/reports/0.1.2-package.log`, `.agent/reports/0.1.2-m7-decision.md`.
+- **Catalog rollout:** a 0.1.2 entry needs `"uninstall": "--uninstall"` because
+  of opt-in `.txt` registration, but unpatched RustyFiles runs the live
+  catalog's `uninstall` against whatever version is installed (0.1.0/0.1.1
+  would open a window and be terminated after up to ~2 min). Coordinate with
+  the maintainer before adding the field; never attach it to old releases.
+  `scripts/prepare-addon-entry.ps1` offline fixtures pass with
+  `-LegacyRemovalReviewed`; the live run requires a real public `v0.1.2`
+  release (not available yet).
+
+**0.1.1 public release (verified 2026-12-28; history):**
 
 - **Public repository:** <https://github.com/thebefast6239/rustypad>; tag
   `v0.1.1` = `2f5f72737cc555e216760d1d3a391a53a1496925` on `origin/main`; local
@@ -520,7 +633,13 @@ verification runs in a `git init`-ed temporary directory; a non-zero exit or
   fails on a missing/duplicate entry or an already up-to-date catalog. The
   optional `-UpstreamAddonsPath` parameter exists **only** for offline
   patch-generation verification; release provenance still requires the public
-  GitHub release.
+  GitHub release. **0.1.2 addition:** the script requires
+  `-LegacyRemovalReviewed` before it will insert `"uninstall": "--uninstall"`
+  for a release newer than 0.1.1; use it only after the maintainer
+  coordination described above. Offline fixtures for 0.1.2 (new entry with
+  the gate, update without gate, preserved `locales.zh-Hans`, negative cases)
+  passed in PS 5.1 and 7.7.1 on 2026-12-29; no live run exists yet because
+  there is no public 0.1.2 release.
 
 If any check fails, the script exits with an error and writes no catalog entry;
 never substitute local built hashes or fake URLs. The stale 0.1.0 artifacts
@@ -612,7 +731,34 @@ experimental (24th of 25 entries at verified `main` `b7be8850`, last
 `dockplay`). Maintainer commit `471d0a4c` reformatted the entry's whitespace and
 apostrophes only (semantic JSON identical).
 
-## Updating the listed add-on for 0.1.1 (release done; PR #7111 merged; catalog lists 0.1.1)
+## Updating the listed add-on for 0.1.2 (pending owner; after public release and uninstall coordination)
+
+Not started externally: no tag `v0.1.2`, public release, VirusTotal link,
+catalog entry or PR exists. Ordered owner steps (details in
+`.agent/reports/0.1.2-pr-assessment.md`):
+
+1. Owner review and local commit/acceptance; push local `main`.
+2. Tag `v0.1.2` → GitHub Actions `release.yml` builds/tests/audits and publishes
+   the official ZIP (4 assets, `github-actions[bot]`). Use the released ZIP's
+   SHA-256/size; never local `dist\` values.
+3. Decide the `uninstall` question with the maintainer first (no upstream gate
+   on `bf12bb79`): agree an upstream version gate or rollout order before the
+   live catalog entry adds `"uninstall": "--uninstall"`. Until then a 0.1.2
+   catalog entry with `uninstall` is blocked; do not silently add it or ship an
+   entry that violates rule 5 without agreement.
+4. Run `prepare-addon-entry.ps1` against the real `v0.1.2` release (offline
+   fixtures already pass; use `-LegacyRemovalReviewed` only after step 3).
+   It replaces the existing entry in place, preserves unrelated entries/fields
+   (including existing `locales.zh-Hans`), and verifies patch apply/byte
+   equality.
+5. Owner supplies a new VirusTotal link for the 0.1.2 ZIP; run upstream catalog
+   tests on a fresh RustyFiles checkout with the updated `addons.json`; verify
+   public HTTPS install/Open/live look/Remove and a real public 0.1.1 → 0.1.2
+   update in an isolated stand.
+6. Open the catalog PR titled `rustypad in the add-on list is 0.1.2` with the
+   tried/not-tried list and VirusTotal link.
+
+## Updating the listed add-on for 0.1.1 (release done; PR #7111 merged; catalog lists 0.1.1 — history)
 
 Status (2026-12-29): version is `0.1.1` in `Cargo.toml`, `Cargo.lock` root and
 `assets/windows/rustypad.rc`. The COM file-dialog/picker work and
@@ -837,10 +983,11 @@ Phases:
    `-SkipPackage`; verifies the local ZIP hash/size; copies RustyFiles to
    `dist\test-addon\rustyfiles-copy`; writes the single local manifest
    `dist\test-addon\addons.json` (the only test manifest file; there is no
-   second manifest) with the `Cargo.toml` version (currently 0.1.1); makes a
+   second manifest) with the `Cargo.toml` version (currently 0.1.2); makes a
    byte-identical copy named for the next patch version (currently
-   `rustypad-0.1.2-x64.zip`; previously `rustypad-0.1.1-x64.zip` when the
-   version was 0.1.0) in `dist\test-addon\lifecycle\`, clearly labelled as a
+   `rustypad-0.1.3-x64.zip` for the 0.1.2 → 0.1.3 local simulation; previously
+   `rustypad-0.1.2-x64.zip` for 0.1.1 → 0.1.2 and `rustypad-0.1.1-x64.zip` when
+   the version was 0.1.0) in `dist\test-addon\lifecycle\`, clearly labelled as a
    **local update simulation** (Phase 5 rewrites the same manifest file to that
    next version pointing at the copy with the same hash/size); extracts
    `rustypad.exe` from the local ZIP into

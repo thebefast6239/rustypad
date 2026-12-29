@@ -17,6 +17,15 @@ of the official `gpui_renderer_d3d11` 0.3.0 crate (Apache-2.0) with a single
 line changed so GPUI's DirectComposition target is topmost; the change and its
 license file are documented in `vendor/gpui_renderer_d3d11/README.md`.
 
+The 0.1.2 interface translations in `src/locales/*.json` were authored for
+rustypad by AI translation passes from rustypad's own English catalog; **no
+upstream RustyFiles locale tables or translation content were copied**, so no
+additional third-party translation attribution is required. The RustyFiles
+project is credited as the host ecosystem in the documentation. The 0.1.2
+line adds `winreg` 0.56 (MIT) for opt-in per-user `.txt` registration and
+cleanup and uses `windows` 0.62 APIs for encodings (no new encoding crate);
+the localization catalogs are plain embedded JSON with no new dependency.
+
 ## Direct dependencies
 
 | Crate | Version | License | Used for |
@@ -24,7 +33,7 @@ license file are documented in `vendor/gpui_renderer_d3d11/README.md`.
 | [`gpui`](https://crates.io/crates/gpui) | 0.3.0 | Apache-2.0 | GPU-accelerated native windowing and UI |
 | [`gpui_platform`](https://crates.io/crates/gpui_platform) | 0.3.0 | Apache-2.0 | Platform backend selection |
 | [`gpui-component`](https://crates.io/crates/gpui-component) | 1.1.0 | Apache-2.0 | Multiline text editing surface (`TextareaState`) |
-| [`windows`](https://crates.io/crates/windows) | 0.62.x | MIT OR Apache-2.0 | Native dialogs, Windows integration, shell notifications and Default Apps |
+| [`windows`](https://crates.io/crates/windows) | 0.62.x | MIT OR Apache-2.0 | Native dialogs, Windows integration, shell notifications, Default Apps, code-page encodings |
 | [`winreg`](https://crates.io/crates/winreg) | 0.56.0 | MIT | Transactional per-user registration and cleanup of the optional .txt listing |
 | [`raw-window-handle`](https://crates.io/crates/raw-window-handle) | 0.6.x | MIT OR Apache-2.0 OR Zlib | Extracting the native window handle for dialog ownership |
 | [`serde`](https://crates.io/crates/serde) | 1.0.x | MIT OR Apache-2.0 | Settings serialization |

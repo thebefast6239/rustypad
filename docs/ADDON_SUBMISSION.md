@@ -13,6 +13,13 @@
 > onward is the historical 0.1.0 record, not a pending submission. For the
 > **0.1.1 — Fixes and integration** update see "0.1.1 catalog update (merged as
 > PR #7111; catalog now lists 0.1.1)" above the historical PR body.
+>
+> **0.1.2 — Everyday comfort and full localization (2026-12-29):** local
+> release candidate only; not pushed, tagged, published or submitted. No
+> 0.1.2 catalog PR exists yet. Owner steps and the required maintainer
+> coordination on the `uninstall` field before any catalog entry adds it are
+> in `docs/INTEGRATION.md` (top section), `docs/RELEASE.md` and
+> `.agent/reports/0.1.2-pr-assessment.md` (local).
 
 This page contains the historical **0.1.0** submission material for a pull
 request to [`gelenmedya/rustyfiles`](https://github.com/gelenmedya/rustyfiles)

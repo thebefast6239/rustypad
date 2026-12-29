@@ -1,12 +1,116 @@
-# Add-on compliance audit — rustypad 0.1.1 released and listed in the catalog
+# Add-on compliance audit — rustypad 0.1.1 released and listed; 0.1.2 local release candidate
 
-> **Development delta (unreleased):** The historic 0.1.1 registry and removal
-> findings below apply to the release. A future package containing opt-in `.txt`
-> registration requires `"uninstall": "--uninstall"` under rule 5, disclosure
-> of current-user registry changes and verification of cleanup on Windows.
-> [Legacy removal compatibility](INTEGRATION.md#editor-integration-unreleased)
-> is a rollout prerequisite. The separate host patch is unmerged. Start
-> shortcuts remain the host's responsibility.
+## 0.1.2 development delta (local release candidate, 2026-12-29; not pushed, tagged, published or cataloged)
+
+- **Status:** repository version **0.1.2** (bump `4795261`; final code HEAD
+  `73584a0`; all commits local). Latest public release/tag and catalog listing
+  remain **0.1.1** (`v0.1.1` = `2f5f727`, release id `500278352`, ZIP
+  6,575,782 B; catalog `addons.json` at upstream `bf12bb79` still lists 0.1.1
+  at index 23 with `locales.zh-Hans`, no `uninstall`). Local package
+  `dist\rustypad-0.1.2-x64.zip` (7,120,196 B, SHA-256 `bd59802a...65f10ce`,
+  `origin: local-build`) is local-only and never catalog provenance. Nothing
+  was pushed/tagged/published/PR'd for 0.1.2.
+- **Rule 2 (public CI from tag) / Rule 3 (pinned entry) / Rule 7 (tried PR):**
+  `NOT YET APPLICABLE / PENDING` for 0.1.2 — no public CI run, tag, release or
+  catalog PR exists yet; the 0.1.1 rows below remain the latest satisfied
+  public release evidence. Local `package.bat` and `addon-check.bat` (Stage A
+  PASS, B/C `[----]`) are local evidence only.
+- **Rule 5 (`uninstall`) — pending maintainer coordination:** 0.1.2
+  development builds add opt-in per-user `.txt` registration (Settings → .txt
+  files in Windows → Set up / Remove listing; writes under `HKCU\Software`
+  `Classes\rustypad.Text`, `Classes\.txt\OpenWithProgids`,
+  `RegisteredApplications`; no elevation; Windows `UserChoice` untouched) and
+  exact single-argument `--uninstall` headless ownership-checked cleanup. Per
+  rule 5 a package that changes anything outside its own folder/settings needs
+  `"uninstall": "--uninstall"` in the catalog entry. However, unpatched
+  RustyFiles runs the live catalog's `uninstall` argument against whatever
+  version is installed and there is **no upstream version gate** at
+  `bf12bb79`; adding the field now would launch installed 0.1.0/0.1.1 with
+  `--uninstall`. **Do not add `uninstall` to the live catalog entry until the
+  rollout is agreed with the maintainer.** `prepare-addon-entry.ps1` requires
+  `-LegacyRemovalReviewed` to introduce the field for a release newer than
+  0.1.1 (offline fixtures pass PS 5.1/7, preserving `locales.zh-Hans` and
+  other fields). Real registry registration/removal is **NOT TESTED**
+  live (owner safety): unit tests use rolled-back transactions under a
+  synthetic root; isolated `--uninstall` runs (`RUSTYPAD_CONFIG_DIR` set)
+  exited 0 with no window/process, config unchanged and real HKCU untouched.
+  The `.txt` listing must be disclosed when the catalog entry is updated.
+- **Rule 6 (`look.json` live following), rule 4 (no surprises) and
+  accessibility:**
+  - **All 49 RustyFiles languages** (`en`, `tr` + 47 locale catalogs) are
+    embedded (no external files/crates) and followed live from `look.json`
+    `language` with English fallback; live switch updates menus/tabs/title/
+    status/find/font dialog/recovery manager/session notice/open dialogs while
+    preserving text/cursor/undo; native file dialogs keep open-time language.
+    RTL text shaped; layout stays LTR (GPUI 0.3.0 crates.io limitation); 47
+    translations AI-authored, **not native-speaker reviewed**; no upstream
+    locale data copied. Verified by tests (`tests/language.rs` 10 + i18n unit
+    tests) and real GUI QA (22/22 scenarios, 49/49 startup smoke, 19-language
+    layouts, live switches).
+  - **Keyboard/a11y work (M8):** F10 menu bar keyboard, virtual Tab focus
+    cycles + Space/Enter + focus rings in recovery manager and Editor Font
+    dialog, Escape dismiss for session notice, accessible names/roles for
+    tabs, dialogs, find panel, editor, buttons, loading progress. GPUI limits
+    documented (no ARIA live/hidden/disabled, no global Tab traversal, modal
+    background not hidden, no Alt mnemonics, no High Contrast adaptation; UIA
+    tree verified, screen-reader speech not automated). QA keyboard/a11y PASS
+    after fixing a HIGH Space `WM_CHAR` leak (`96d5b86`).
+  - **Contrast tests (5):** built-in Solid palettes pass essentials with
+    documented exceptions (Light tertiary ~3.32, Dark tertiary card ~4.21 /
+    window ~4.48); custom colours/accents can lower contrast.
+  - **No new network/telemetry/autostart/admin:** settings extended
+    (`line_numbers`, `editor_font`, `editor_font_size`, `restore_session`),
+    `recent.json` and metadata-only per-process session files beside settings;
+    recovery per tab and manager with identity-checked Delete only; `.txt`
+    registration uses `winreg 0.56` transactions and Windows Default Apps only
+    on explicit user action; `--uninstall` exact single argument.
+- **Tests / E2E (2026-12-29, local):** `check.bat` exit 0 (fmt/check/clippy/
+  tests/debug+release builds/`cargo audit` 0.23.0 exit 0 with 0 violations and
+  two allowed warnings `paste 1.0.15`, `ttf-parser 0.25.1`); `cargo test
+  --locked` reports **480 passed** = 355 lib + 17 encodings + 41 file_io + 10
+  language + 10 recent + 16 recovery + 7 session + 8 settings + 11 startup + 5
+  theme_contrast; **11 file-symlink test bodies skipped locally** (Windows
+  error 1314; 469 executed locally; helper fails closed under
+  `CI`/`GITHUB_ACTIONS`; public CI not yet run for 0.1.2). **Final QA on the
+  0.1.2 build (HEAD `73584a0`; release exe 17,378,304 B, VERSIONINFO 0.1.2,
+  SHA-256
+  `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`): ALL
+  PASS, no defects.** Final E2E on this build: `test-tabs-e2e.ps1` 11/11
+  (`E2E_TABS_OK`), `test-recovery-e2e.ps1` 11/11 (`E2E_RECOVERY_OK`),
+  `test-ui-e2e.ps1` 25/25 (`E2E_UI_OK`, no flakes/retries, all processes
+  stopped; earlier 25/25 on `bd37eb3`, PS 5.1 ×2, `.bat`, PS 7.7.1; requires
+  interactive desktop, not in CI). de-DE discard recheck 9/9 (`Nicht jetzt |
+  Löschen | Wiederherstellen`, `Löschen` == ButtonDelete; Not Now keeps
+  snapshot/original; Löschen removes snapshot, leaves original; fits at 125%;
+  fr-FR `Supprimer` spot-check PASS; no missing glyphs). Startup/Open error
+  real GUI checks 28/28 (single missing path Enter/Escape/OK/WM_CLOSE/X EN;
+  multi-path both orders, valid tab clean, one localized error, modal
+  WM_CLOSE ignored, dismiss keeps doc editable, Don't Save exits 0 original
+  unchanged; RU quick pass localized `Не удалось открыть файл`/`ОК`, exit 0).
+  Honest limit: native File→Open dialog failure not automated (in-session
+  message path covered by multi-path batch error + structured-notice tests;
+  body verified visually, not as a UIA text node). Real GUI QA passed
+  keyboard/a11y, 49 languages/layouts/live switches, find narrow-scaled wrap
+  28/28, discard wording. Curated owner screenshots: 18 PNGs in QA evidence,
+  staged for owner review in local `dist\screenshots-0.1.2\`; tracked
+  `docs/screenshots/` remain 0.1.1 until approved.
+- **Host patch / editor integration:** optional separate
+  `integration/rustyfiles-editor.patch` rebased to `bf12bb79` (`64d4a40`;
+  apply check + rustfmt OK; full host crate compile/tests **NOT run** due to
+  network); unmerged, not required for 0.1.2. No upstream generic settings/
+  editor API exists. PR assessment: no host code PR required for 0.1.2; catalog
+  PR remains an owner-only step after a public release (after `uninstall`
+  coordination).
+- **Not verified for 0.1.2:** public CI/CI-symlink tests, tag/release/official
+  ZIP, VirusTotal link, catalog entry/PR/catalog tests, public HTTPS
+  install/Open/live look/Remove, real public 0.1.1 → 0.1.2 update, real
+  Windows `.txt` registration/Default Apps/cleanup, host patch compile/tests,
+  native File→Open dialog failure automation, native-speaker review of the 47
+  translations, physical DPI 125/150%, physical Cyrillic/IME, screen-reader
+  speech, ARM64, code signing. Curated 0.1.2 screenshots await owner review;
+  tracked screenshots remain 0.1.1.
+
+## 0.1.1 release audit (2026-12-28; listed in the catalog)
 
 Audited against RustyFiles `docs/addons.md` and actual upstream source. The
 released version is **0.1.1 — Fixes and integration** (tag `v0.1.1` =
@@ -193,7 +297,7 @@ sources; upstream re-verified at `fc08c41` (optional `locales` added to
 | Open from card: launches installed exe with args/env, inherits look, runs separate process | `PASS` | None | Real Open click on the public HTTPS install; launched with `--theme system --lang system` and `RUSTYFILES_LOOK`; dark look.json (theme dark, material mica, accent #4CC2FF), English UI; typed `Public HTTPS release check: unsaved text ✓` via WM_CHAR → title `*Untitled - rustypad`, status Modified, recovery snapshot written (UTF-8 ✓ preserved) | Launch contract verified with real RustyFiles and public release |
 | Live look (real RustyFiles UI): Light/Dark/Black, accent, text size, material Solid/Mica/HyperGlass | `PASS` | Remaining UI controls (font dropdown, custom colors, Mica Alt choice, each HyperGlass slider) manual check recommended | Real RustyFiles test copy Appearance pages clicked; look.json updates observed; rustypad updated live (light Mica fixed render, Black opaque, orange accent, 125% scaling, glass blur over RustyFiles). Public HTTPS run: modified isolated `addons\look.json` dark/mica → light/solid → original dark/mica; running rustypad switched live within ~1 s each time preserving unsaved text | Works live without restart or losing unsaved text |
 | Live look (remaining fields via look.json atomic replacement): language ru, custom font, custom palette, Mica Alt, Acrylic, each HyperGlass value | `PASS` (look file replacement + unit tests) | Optional real RustyFiles UI click-through for each control | `rp-test` look-src atomic replacements and captures: Russian 112% orange light, dark glass with parameters, Mica/MicaAlt/Acrylic/Solid; automated parse/clamp tests | Values applied live and visually distinct where expected; watcher handles atomic replace |
-| Update: new version installed, settings preserved, old version folder removed, new exe launches | `PARTIAL` | Real public second-release update (0.1.0 → published public 0.1.1) remains untested (0.1.1 is now published) | Historical local same-bytes manifest simulation 0.1.0→0.1.1; pre-release `test-addon-lifecycle.bat` local simulation (version derived from `Cargo.toml`, currently 0.1.1 → 0.1.2). **2026-12-28 0.1.1 local-fixture isolated stand** (custom automation, local `dist\rustypad-0.1.1-x64.zip` build, not the published 0.1.1 package): public 0.1.0 install via HTTPS entry; local manifest update 0.1.0 → **local** 0.1.1 ZIP (`installed.json` 0.1.1, old 0.1.0 folder removed, settings.json bytes + recovery snapshot preserved, new exe present); Open 0.1.1 with recovery dialog restore; Remove while 0.1.1 ran with unsaved text; standalone extracted 0.1.1 restore + Unicode/space save; look.json live follow after update (dark 27,27,27 → light 255,255,255 within ~1.3 s without `RUSTYFILES_LOOK`). Full owner-click `test-addon-lifecycle.bat` not run end to end | Local simulation only — **not** a verified public 0.1.0 → 0.1.1 update; pending with the published 0.1.1 release |
+| Update: new version installed, settings preserved, old version folder removed, new exe launches | `PARTIAL` | Real public second-release update (0.1.0 → published public 0.1.1) remains untested (0.1.1 is now published) | Historical local same-bytes manifest simulation 0.1.0→0.1.1; pre-release `test-addon-lifecycle.bat` local simulation (version derived from `Cargo.toml`; at 0.1.1 this was 0.1.1 → 0.1.2, in the 0.1.2 candidate it is 0.1.2 → 0.1.3). **2026-12-28 0.1.1 local-fixture isolated stand** (custom automation, local `dist\rustypad-0.1.1-x64.zip` build, not the published 0.1.1 package): public 0.1.0 install via HTTPS entry; local manifest update 0.1.0 → **local** 0.1.1 ZIP (`installed.json` 0.1.1, old 0.1.0 folder removed, settings.json bytes + recovery snapshot preserved, new exe present); Open 0.1.1 with recovery dialog restore; Remove while 0.1.1 ran with unsaved text; standalone extracted 0.1.1 restore + Unicode/space save; look.json live follow after update (dark 27,27,27 → light 255,255,255 within ~1.3 s without `RUSTYFILES_LOOK`). Full owner-click `test-addon-lifecycle.bat` not run end to end | Local simulation only — **not** a verified public 0.1.0 → 0.1.1 update; pending with the published 0.1.1 release |
 | Lifecycle verifier script (`test-addon-lifecycle.bat`) | `PARTIAL` (local validation) | Owner runs full interactive flow and reviews `dist\test-addon\lifecycle-report.json` | Isolated under `dist\test-addon` only; stops only processes under it; checks install/open/snapshot/Remove (process ended, folder removed, look.json/config/recovery survive)/optional standalone Restore/Update simulation (same bytes under next patch version; byte-identical exe, config/recovery preserved); AST parse, helper checks 27/27, timeout smoke exit 1 with report/cleanup verified earlier | Script logic validated; full owner-click flow NOT executed by agents or owner yet; 2026-12-28 automated stand covered equivalent steps with custom tooling |
 | Real-process recovery E2E (`test-recovery-e2e.bat`) | `PASS` (local real process) | Not in `check.bat`/CI; manual GUI review stays | Win32 `PostMessageW` typing/Enter against `target\release\rustypad.exe` in isolated `%TEMP%` config; continuous typing (~3.2 s) snapshot, forced kill keeps snapshot, Restore writes new-pid snapshot/removes source before typing, kill right after Restore keeps snapshot, second restore works; 8/8 twice on 2026-12-27 and 8/8 again on 2026-12-28 for 0.1.1 (`E2E_RECOVERY_OK`), negative `-Exe` path fails cleanly | Real window-message verification passed; requires interactive desktop; not a substitute for manual visual review |
 | Multi-instance/corruption recovery isolation | `PASS` (automated integration) | Owner manual multi-instance/unwritable-folder smoke listed in the local owner manual checklist | `tests/recovery.rs` 16 tests: real child PIDs, live/dead offer, discard/handoff byte-identical isolation, corrupt/future/mismatch/non-canonical preservation, stale-temp matrix, sharing-violation failures, isolated add-on Remove/Update filesystem simulation | All pass; UI warnings from write/cleanup failures not visually verified yet |

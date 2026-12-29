@@ -1,8 +1,10 @@
 # Localization
 
-The 0.1.2 development line localizes the interface into all 49 RustyFiles interface languages; 0.1.1
-shipped English and Russian only. Document contents are never translated: only chrome, dialogs, notices,
-status labels and error messages pass through `src/i18n.rs`.
+The 0.1.2 development line (local release candidate as of 2026-12-29; not yet
+published — the latest public release 0.1.1 shipped English and Russian only)
+localizes the interface into all 49 RustyFiles interface languages. Document
+contents are never translated: only chrome, dialogs, notices, status labels and
+error messages pass through `src/i18n.rs` and `src/locales/*.json`.
 
 ## Supported languages
 
@@ -61,9 +63,10 @@ argument can still say `system`."
 
 `look.json` is polled every 500 ms; a language change applies live without restarting or recreating the
 editor. Document text, cursor position and undo history are preserved. Placeholders, status-bar labels,
-tab titles, dialogs and notices are derived from the current language at render time, so they switch
-immediately. Native Open/Save As dialogs take their title and filter labels when opened; an open dialog
-cannot change language mid-dialog (close and reopen it).
+tab titles, find panel, Editor Font dialog, recovery manager, session notice and dialogs with structured
+notice content are derived from the current language at render time, so they switch immediately; an open
+startup/Open error notice also retranslates without closing. Native Open/Save As dialogs take their title
+and filter labels when opened; an open dialog cannot change language mid-dialog (close and reopen it).
 
 ## Catalog architecture
 
@@ -119,23 +122,53 @@ Indic, Khmer, Thai and other scripts. Per-script font stacks are not configured 
 ## Known limitations
 
 - AI translations are not native-speaker certified; mistranslations or terminology inconsistencies may remain.
+- RTL text (Arabic, Hebrew, Persian) is shaped right-to-left by GPUI/DirectWrite, but the **layout stays
+  left-to-right** (crates.io GPUI 0.3.0 lacks the `set_layout_rtl` API in RustyFiles' `rf-gpui` fork;
+  same host caveat). Mixed file paths may look unusual. System RTL tags resolve to English (host parity);
+  explicit `ar`/`he-IL`/`fa-IR` are opt-in.
+- No per-script font stacks are configured; Windows DirectWrite fallback rendered CJK, Indic, Khmer, Thai,
+  Arabic, Hebrew, Persian, Armenian, Georgian and Greek without missing-glyph boxes in QA. Report any
+  script that still shows boxes.
 - At 125% text scaling, below-fold focus scrolling in the custom Editor Font dialog still needs polish.
-- Longer translations (German, Russian, CJK) at 125% and the minimum window size are monitored by QA;
-  report truncation or awkward wrapping.
+- A narrow-scaled (760×500, 125%) find/replace row wraps with left alignment in some locales; the Arabic
+  tab label can elide early (cosmetic).
 - Native file dialogs keep the language they had when opened.
+- Long strings at 125% and the minimum window size were checked in 19-language layout sheets in QA; report
+  any remaining truncation or awkward wrapping.
 - Document text is never translated; encoding and brand names are kept as-is.
 
 ## Testing and provenance
 
-Automated tests in `src/i18n.rs`: catalog completeness, placeholder parity and control/bidi-control
-rejection (`registered_locale_files_are_complete_and_match_placeholders`), the bidi-control helper, key
-catalog ordering, all 49 codes in order, `match_tag` mapping parity, non-Windows locale environment
-parsing, English fallback for unregistered/broken tables and missing keys, single-pass template rendering,
-plural selection, and exact English/Russian outputs. Representative-language GUI verification is performed
-manually and reported in the release notes/owner report (there is no automated GUI language checklist
-yet): long strings and 125% scaling (de-DE, fr-FR, es-419), RTL shaping (ar), CJK/Indic/Thai/Khmer fonts
-(ja-JP, zh-Hans/zh-Hant, hi-IN, ta, th-TH, km-KH), menus, About, Find/Replace, Editor Font, encoding
-chooser, conflict/recovery dialogs, native dialogs and live language switching.
+Automated tests in `src/i18n.rs` and `tests/language.rs` (10): catalog completeness, placeholder parity
+and control/bidi-control rejection (`registered_locale_files_are_complete_and_match_placeholders`), the
+bidi-control helper, key catalog ordering, all 49 codes in order, `match_tag` mapping parity, look.json
+language precedence/fallback (`look` > `--lang` > system; empty/unknown rules; aliases), non-Windows
+locale environment parsing, English fallback for unregistered/broken tables and missing keys, single-pass
+template rendering, plural selection, exact English/Russian outputs, and the pinned discard-button wording
+allowlist (`discard_button_uses_explicit_destructive_wording`; German uses `Löschen`).
+
+**Real GUI QA performed on 2026-12-29 (isolated configs/temp fixtures, evidence in temp folders) —
+FINAL QA COMPLETED ON THE 0.1.2 BUILD (HEAD `73584a0`; release exe 17,378,304 B, VERSIONINFO 0.1.2,
+SHA-256 `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`): ALL PASS, no defects.**
+Verified on earlier builds (`4b32b81`, wording fixes `2032621`/`73584a0`): 22/22 `look.json` language
+scenarios including precedence and fallback; live `de→fr→zh-Hans→ar→ru` switch in ~150–400 ms preserving
+document text, modified marker and undo/redo; find, Editor Font dialog, recovery manager, session notice
+and open startup error dialog retranslating live; 19-language layout sheets (de/es/ru/en at 125% and
+760×500 checked) without missing-glyph boxes; 49/49 `--lang` startup smoke (titles/tabs); discard labels
+verified for fr/he/ar/uk/pl/ru and German fixed to `Löschen`. Final 0.1.2 build checks: **de-DE discard
+recheck PASS 9/9** (Recovered dialog `Nicht jetzt | Löschen | Wiederherstellen`, `Löschen` ==
+`ButtonDelete`; Not Now keeps the snapshot and original; Löschen removes the snapshot and leaves the
+original; fits at 125%; fr-FR `Supprimer` spot-check PASS; no missing glyphs); startup/Open error real
+GUI checks PASS 28/28 including Russian localized dialog (`Не удалось открыть файл`/`ОК`); final E2E on
+this build 11/11 tabs, 11/11 recovery, 25/25 UI (`E2E_UI_OK`, no flakes/retries). `scripts/test-ui-e2e.ps1`
+(25 checks, requires an interactive desktop, not in `check.bat`/CI) includes the live `look.json` language
+`de→fr` switch and font-dialog keyboard phase. Curated owner screenshots: 18 PNGs captured in QA evidence
+(`ui-verify-0.1.2-final-7c1e3b9a\owner-screens\`, including de/zh/ar/fr and 125% wrapped German replace),
+staged for owner review in local gitignored `dist\screenshots-0.1.2\`; tracked `docs/screenshots/` remain
+0.1.1 until the owner approves. Remaining unverified: real screen-reader speech, native-speaker review,
+physical DPI 125/150%, physical Cyrillic/IME; native File→Open dialog failure not automated (in-session
+message path covered by multi-path batch error + structured-notice tests; message body verified visually,
+not as a UIA text node).
 
 The 47 translations were authored for rustypad by AI translation passes using rustypad's own English
 catalog and safety glossary. No upstream RustyFiles locale tables were copied, so no extra third-party

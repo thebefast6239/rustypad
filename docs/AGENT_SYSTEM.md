@@ -738,3 +738,77 @@ CI/tag release and public HTTPS RustyFiles install verification.
     appearance-control click-through, full native dialog visual pass,
     RustyFiles hook unavailable live simulation, public 0.1.0 → public 0.1.1
     update, public HTTPS 0.1.1 install/live look/Remove, ARM64; no code signing.
+
+### 0.1.2 local release candidate record — 2026-12-29 (append; history above kept)
+
+- **Task RUSTYPAD-0.1.2 + owner request for all RustyFiles languages.** Started
+  from `90860a1` (7 local commits ahead of `origin/main` at start); final code
+  HEAD `73584a0`; version bump `4795261`; local `main` not pushed. The same
+  Hub-and-Spoke team/rules/permissions were used unchanged (orchestrator,
+  upstream-guardian, researcher, architect, designer, engineer, qa, reviewer,
+  release, docs; one-level delegation; single writer at a time; `.agent/` state
+  and reports ignored by Git). No agent push/tag/release/PR.
+- **Milestones:** M0 research/architecture/UI spec/API check/upstream/baseline
+  (`.agent/reports/0.1.2-architecture.md`, `0.1.2-ui-spec.md`,
+  `0.1.2-api-check.md`, `0.1.2-upstream.md`); M1 tabs (`dd05528`, split
+  `dc38c29`); M2 encodings (`54565ac`); M3 large files (`0855d46`); M4
+  find/replace (`9d26887`); M5 editor font/size, line numbers, recents,
+  drag-and-drop (`68dcf66`, `e672d10`, wrap fix `044bd75`); M6 session restore
+  + recovery manager (`2c18e83`); M7 **DEFERRED** (researcher report
+  `0.1.2-m7-decision.md`: no syntax colour contract in `look.json`, Markdown
+  own-renderer/UI spec, `gpui-base` TextView rejected; no code; 0.1.3
+  candidate); M8 keyboard/a11y/F10 menu/tests/contrast (`d261fa9`, `d85a923`,
+  `9e934f5`, `96d5b86`) including owner-requested 49-language localization
+  (`5617ea8` core, `4b32b81` app + 47 AI-authored locale catalogs, `2032621`
+  safety wording, `73584a0` German delete term); M9 integration fixes, fresh
+  upstream check + PR assessment, version bump, docs/package.
+- **Review/QA history (honest):** M8a reviewer REQUEST CHANGES (HIGH menu
+  activation focus loss, 2 MEDIUM recovery Tab/font pointer focus, LOWs) →
+  fixed in `d85a923`; QA found a HIGH Space `WM_CHAR` leak (M8A-D1) → fixed in
+  `96d5b86`, QA re-verified all cases PASS on that build. M8 final reviewer
+  **APPROVE WITH FIXES** (ButtonDiscard safety wording in he/fr/it/nl/sv/ar and
+  weaker locales, LOW docs/bidi/dead branch) → fixed in `2032621`/`73584a0`
+  with tests; no final delta re-review of the final tree is claimed here.
+  **Final QA on the 0.1.2 build (HEAD `73584a0`; release exe 17,378,304 B,
+  VERSIONINFO 0.1.2, SHA-256
+  `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`):
+  COMPLETED — ALL PASS, no defects** (German discard recheck 9/9 incl. 125%
+  fit + fr-FR spot-check; startup/Open error dismissal 28/28 incl.
+  multi-path both orders + RU quick pass; final E2E tabs 11/11, recovery
+  11/11, UI 25/25 `E2E_UI_OK`; curated screenshots captured).
+- **Verification (local, 2026-12-29):** `check.bat` exit 0; `cargo test
+  --locked` reports 480 passed (355 lib + 17 encodings + 41 file_io + 10
+  language + 10 recent + 16 recovery + 7 session + 8 settings + 11 startup + 5
+  theme_contrast), 11 file-symlink bodies skipped locally (`Windows error
+  1314`; 469 executed; public CI not yet run for 0.1.2); final E2E on the 0.1.2
+  build: tabs 11/11, recovery 11/11, UI 25/25 (`E2E_UI_OK`, no flakes/retries;
+  earlier 25/25 on `bd37eb3`, PS 5.1 ×2, `.bat`, PS 7.7.1); real GUI QA passed
+  keyboard/a11y, 49 languages (22/22 scenarios, live
+  `de→fr→zh-Hans→ar→ru`, 19 layouts, 49/49 startup smoke), find narrow-scaled
+  wrap 28/28, discard wording (de-DE 9/9 on final build; fr-FR spot-check
+  PASS); startup/Open error real GUI checks 28/28 on final build (native
+  File→Open dialog failure not automated; in-session message path covered by
+  multi-path batch error + structured-notice tests; body verified visually,
+  not as UIA text node); curated 18 owner screenshots staged in local
+  `dist\screenshots-0.1.2\` (tracked `docs/screenshots/` remain 0.1.1 until
+  owner approval); local package `dist\rustypad-0.1.2-x64.zip` 7,120,196
+  bytes SHA-256 `bd59802a...65f10ce` (local-only; to be updated after local
+  ZIP rebuild); `addon-check.bat` Stage A
+  PASS, B/C `[----]` locally; M9 integration checks (scripts parse PS 5.1/7,
+  offline catalog fixtures incl. `-LegacyRemovalReviewed`, isolated
+  `--uninstall` exit 0 with real HKCU untouched, host patch rebased to
+  `bf12bb79` with apply check + rustfmt OK but full host compile/tests NOT run);
+  fresh upstream check 2026-12-29T17:54–17:58Z (`main`
+  `bf12bb7934bb2a8b9bd3da8c176888793aa9997a`, `addons.json` 145,025 B, 34
+  entries, `rustypad` index 23 unchanged 0.1.1 with `locales.zh-Hans`, no
+  `uninstall`; no generic settings/editor API; no upstream old-host uninstall
+  gate; Releases API unavailable; report
+  `.agent/reports/0.1.2-pr-assessment.md`).
+- **Status:** 0.1.2 is a **local release candidate only** — not pushed, tagged,
+  released, published or cataloged; the latest public release/catalog remains
+  0.1.1. Owner-only next steps: review, push/tag/release, maintainer
+  coordination on the `uninstall` field before any catalog entry adds it,
+  `prepare-addon-entry.ps1` against the real release, VirusTotal link, catalog
+  tests, public HTTPS/real update verification, catalog PR. Full details:
+  `docs/PROJECT_STATUS.md`, `docs/RELEASE.md`, `docs/INTEGRATION.md`,
+  `.agent/reports/0.1.2-pr-assessment.md`.

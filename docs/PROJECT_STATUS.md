@@ -1,6 +1,293 @@
 # Project status
 
-## Local development — 2026-12-29
+## 0.1.2 — Everyday comfort and full localization (local release candidate, 2026-12-29)
+
+**Status: local release candidate. NOT pushed, tagged, released, published or
+listed in the catalog.** `Cargo.toml`, `Cargo.lock` root and
+`assets/windows/rustypad.rc` (`VERSIONINFO 0,1,2,0`) are **0.1.2** (bump commit
+`4795261`); final code HEAD is `73584a0`. Local `main` contains all 0.1.2
+commits on top of the 0.1.1/docs history and **has not been pushed**. The
+latest public release/tag is `v0.1.1` (`2f5f727`), and the RustyFiles catalog
+still lists **0.1.1** (upstream `addons.json` unchanged; see the fresh
+2026-12-29 check below). The local package
+`dist\rustypad-0.1.2-x64.zip` (7,120,196 bytes, SHA-256
+`bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+`origin: local-build`) is **local-only and never a catalog value**. No tag,
+release, push or PR was created by agents.
+
+The earlier "Local development — 2026-12-29" notes below are kept as history;
+their startup-error and integration work is now part of 0.1.2.
+
+### Implemented (M1–M8 plus new owner requirement: all 49 languages)
+
+- **M1 Tabs** (`dd05528`, app split `dc38c29`): multi-document tabs in one
+  window, per-tab document/editor/undo/modified/encoding/fingerprint/recovery/
+  find/cursor/scroll; Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+N/W; sequential close
+  prompts; per-tab recovery; multiple command-line paths; `src/workspace.rs`;
+  E2E 11 checks (`scripts/test-tabs-e2e.ps1`, `test-tabs-e2e.bat`).
+- **M2 Encodings** (`54565ac`): UTF-8 (+BOM), UTF-16 LE/BE (BOM and BOM-less),
+  Windows-1251/1252, CP866, KOI8-R (`src/encodings.rs`); strict detection;
+  legacy/ambiguous/BOM-less UTF-16 chooser with previews (never silent);
+  explicit Save/Reopen with encoding, Save as UTF-8, conversion confirmation,
+  unrepresentable-character error before disk touch; Windows API only, no new
+  crate.
+- **M3 Large files** (`0855d46`): 32 MiB raw / 64 MiB decoded cap; background
+  load >8 MiB with progress/Cancel; background recovery writes >2 MiB;
+  large-document modified mode >16 MiB; long-line wrap guard >40 KB; explicit
+  refusal messages (`.agent/reports/0.1.2-large-files.md`).
+- **M4 Find/replace** (`9d26887`): Ctrl+F/Ctrl+H, F3/Shift+F3, case-sensitive
+  and Unicode-aware whole-word options, counter/no-matches, replace one, Replace
+  All with confirmation and a single Undo, per-tab panel, find highlight
+  visible while panel focused (`src/find.rs`).
+- **M5 Editor font/size, line numbers, recents, drag-and-drop** (`68dcf66`,
+  `e672d10`, wrap fix `044bd75`): editor font follows `look.json` font family
+  at 15×`text_percent` px with overrides `editor_font`/`editor_font_size`
+  (9..=32) in Settings → Editor Font (search/filter, recommended/all, preview,
+  Follow/Custom, keyboard) (`src/fonts.rs`); custom gutter default ON
+  (`line_numbers: true`, View toggle, not in clipboard/file, scales with
+  font/`text_percent`) (`src/gutter.rs`); recent files (`recent.json` beside
+  settings, 10 stored / 5 in menu, atomic merge, Clear, missing rows disabled
+  `(not found)`, config isolation) (`src/recent.rs`); drag-and-drop opens files
+  in tabs via the normal safe open pipeline, max 20, folders skipped with
+  localized notice, duplicate/error notices, no hover overlay; live look
+  updates preserve text/cursor/undo.
+- **M6 Session restore and recovery manager** (`2c18e83`): `restore_session:
+  true` default; per-process session JSON metadata only (paths/cursor/anchor/
+  scroll; never text) (`src/session.rs`); dead-owner sessions only; clean path
+  tabs only; 32 MiB synchronous restore budget with dismissible skipped-files
+  notice strip (EN/RU); stale dead temp cleanup; CLI paths skip restore;
+  unsaved text remains exclusively via recovery snapshots. Recovery manager:
+  File → Recovery Snapshots… modal list (fixed 5-row paging), dead/live rows
+  (live badge; own snapshots excluded), Restore in new tab via handoff, Delete
+  only single record identity-checked with localized confirm (Cancel primary;
+  Enter/Escape cancel; danger Delete button), Refresh, paging/Up/Down skip
+  live, Tab cycles rows→Restore→Delete→Refresh→Close→rows, Space/Enter
+  activation, focus rings, a11y roles; no bulk/auto delete; synchronous
+  listing limitation.
+- **M7 decision: DEFERRED** (`.agent/reports/0.1.2-m7-decision.md`): syntax
+  highlighting and Markdown preview are not implemented in 0.1.2. No syntax
+  colour contract in `look.json` (15 semantic colours; muted roles share RGB
+  with text and are invisible as colour-only decorations; scope/risks);
+  Markdown would need its own renderer (~1000–1400 lines) and a UI/i18n spec;
+  `gpui-base` `TextView` rejected (markdown 1.0.0 panics cannot be caught under
+  `panic = "abort"` plus unsafe default link/HTML/image behavior). Revisit in
+  0.1.3 with an owner-approved colour rule / designer spec.
+- **M8 Keyboard/accessibility/tests** (`d261fa9`, `d85a923`, `96d5b86`,
+  `9e934f5`, `2032621`, `73584a0`): F10 menu bar keyboard (arrows wrap, skip
+  disabled/separators/sections, Left/Right switch menus, Enter/Space activate,
+  Escape dismiss, scroll to highlight, focus restore after actions); recovery
+  manager and Editor Font dialog Tab/Shift+Tab virtual focus + Space/Enter +
+  focus rings; session notice Escape dismiss; find panel keyboard + a11y
+  names/roles; tabs strip roles/names/selected; dialog roles/labels; editor
+  accessible name; loading progress; shared buttons `Role::Button`; Space
+  activation on key-up fixes the M8A-D1 HIGH Space `WM_CHAR` leak found by QA
+  (fixed `96d5b86`, QA re-verified all cases). GPUI limits documented in
+  `docs/MANUAL_TESTING.md` and `docs/ARCHITECTURE.md` (no ARIA
+  live/hidden/disabled, no global Tab traversal, modal background not hidden,
+  no Alt mnemonics, no High Contrast adaptation, UIA tree verified but
+  screen-reader speech not automated). Contrast tests
+  (`tests/theme_contrast.rs`, 5): built-in Solid palettes essentials pass
+  (text/secondary/accent_text/danger; accent ≥ 3); documented exceptions Light
+  tertiary ~3.32, Dark tertiary card ~4.21 & window ~4.48 (<4.5, RustyFiles
+  palette fidelity); look/system accent can lower contrast; Dark/Black
+  `accent_text` actual 10.37 (not 10.36). Settings migration tests
+  (`tests/settings.rs`, 8).
+- **All 49 RustyFiles languages** (`5617ea8` core, `4b32b81` app + locales,
+  `2032621` safety wording, `73584a0` German delete term): all 49 codes (`en`,
+  `tr` + 47 locales) in `src/locales/<code>.json` (230 keys = 159 fixed + 71
+  templates), embedded with `include_str!`, lazily parsed, English fallback, no
+  new crate; default follows `look.json` `language` (look > `--lang` > Windows
+  system; RustyFiles writes resolved code never `system`; `match_tag` parity
+  incl. system RTL `ar`/`he`/`iw`/`fa`→English, explicit `ar`/`he-IL`/`fa-IR`
+  opt-in; unknown look code→English; empty look language ignored; aliases
+  `en-US`/`tr-TR`/`ru`). Live look switch updates menus/tabs/title/status/find/
+  font placeholders/recovery manager/session notice/open dialogs (structured
+  `NoticeContent`) preserving document/cursor/undo. Native file dialogs capture
+  strings at open (cannot change mid-dialog). RTL text shaped; layout LTR
+  (crates.io GPUI 0.3.0 lacks RTL layout mirroring); no per-script font stacks
+  (DirectWrite fallback worked in QA for CJK/Indic/Khmer/Thai/Arabic/Hebrew/
+  Persian/Armenian/Georgian/Greek). 47 translations AI-authored with safety
+  glossary/validation/sampling, **not native-speaker reviewed**; no upstream
+  RustyFiles locale data copied. See `docs/LOCALIZATION.md`.
+- **Unreleased integration work now in 0.1.2:** startup file error closes the
+  launch window on OK/Enter/Escape/window close (in-session Open errors keep
+  the document; earlier binary failed Enter regression, fixed and verified);
+  opt-in Windows `.txt` registration (`src/associations.rs`) + `--uninstall`
+  headless cleanup; standalone look following of installed RustyFiles
+  (`%LOCALAPPDATA%\rustyfiles-addons\look.json`, unless isolated);
+  `integration/rustyfiles-editor.patch` rebased to `bf12bb79` (`64d4a40`).
+
+### Tests and verification (2026-12-29, local)
+
+- **Final QA on the 0.1.2 build (HEAD `73584a0`; release exe 17,378,304 B,
+  VERSIONINFO 0.1.2, SHA-256
+  `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`):
+  ALL PASS, no defects.** de-DE discard recheck **9/9**: Recovered dialog
+  `Nicht jetzt | Löschen | Wiederherstellen`, `Löschen` == `ButtonDelete`;
+  Not Now keeps the snapshot and original unchanged; Löschen removes the
+  snapshot and leaves the original unchanged; fits at 125%; fr-FR
+  `Supprimer` spot-check PASS; no missing glyphs. Startup/Open error real GUI
+  checks **28/28** (details in the dedicated bullet below). Final E2E on this
+  build: tabs 11/11 `E2E_TABS_OK`, recovery 11/11 `E2E_RECOVERY_OK`, UI E2E
+  25/25 `E2E_UI_OK` (no flakes/retries, all processes stopped). Curated owner
+  screenshots: **18 PNGs** captured in QA evidence
+  (`C:\Users\hotsb\AppData\Local\Temp\opencode\ui-verify-0.1.2-final-7c1e3b9a\owner-screens\`);
+  staged for owner review in local gitignored `dist\screenshots-0.1.2\`.
+  Tracked `docs/screenshots/` remain 0.1.1 until the owner approves the
+  refresh.
+- `check.bat` (`RUSTYPAD_NO_PAUSE=1`) exit 0: fmt, check, clippy `-D warnings`,
+  tests, debug + release builds, `cargo audit` 0.23.0 exit 0 (0 violations, 2
+  allowed warnings `paste 1.0.15`, `ttf-parser 0.25.1`). Log
+  `.agent/reports/0.1.2-final-check.log`.
+- `cargo test --locked -- --nocapture`: **480 passed** reported = 355 lib + 17
+  `encodings` + 41 `file_io` + 10 `language` + 10 `recent` + 16 `recovery` + 7
+  `session` + 8 `settings` + 11 `startup` + 5 `theme_contrast`; **11
+  file-symlink test bodies print `SKIP ... Windows error 1314`** locally
+  (non-admin/Developer Mode off) => **469 actually executed locally**. The
+  helper fails closed under `CI`/`GITHUB_ACTIONS`; **public CI has not run for
+  0.1.2**, so those 11 are not verified for 0.1.2 anywhere yet.
+- `package.bat` (release build) exit 0: `dist\rustypad-0.1.2-x64.zip`
+  **7,120,196 bytes**, SHA-256
+  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+  `.sha256` 89 B, `package-manifest.json`, `rustypad-256.png`; exe
+  `VERSIONINFO` 0.1.2. Local-only. `addon-check.bat` exit 0: Stage A PASS;
+  Stages B/C `[----]` locally (no `dist\release-metadata.json`; catalog entry
+  still 0.1.1).
+- Real-process E2E: final 0.1.2 build — `test-tabs-e2e.ps1` **11/11**
+  (`E2E_TABS_OK`), `test-recovery-e2e.ps1` **11/11** (`E2E_RECOVERY_OK`), new
+  `scripts/test-ui-e2e.ps1` (25 checks, 6 phases: F10 menus/settings, Select
+  All refocus, find/replace confirm/save, look language de→fr live + font
+  dialog keyboard, recovery manager restore/delete/Alt+D/close, session notice
+  UIA Escape; modifier-clear wait) **25/25** (`E2E_UI_OK`, no flakes/retries,
+  all processes stopped). Earlier 25/25 on the `bd37eb3` code build in PS 5.1
+  (2 runs), `.bat` and PS 7.7.1. Requires an interactive desktop; not in
+  `check.bat`/CI.
+- Real GUI QA (isolated configs/temp fixtures, evidence temp folders):
+  M8a keyboard/a11y PASS after fixes (initial HIGH Space `WM_CHAR` leak found
+  and fixed in `96d5b86`, UI E2E covers); i18n GUI ALL PASS on `4b32b81`
+  (22/22 look language scenarios incl. precedence/fallback; live
+  de→fr→zh-Hans→ar→ru in 150–400 ms preserving text/modified/undo/redo;
+  find/font/manager/session notice/open startup error dialog live translate;
+  19-language layout sheets no tofu; 49/49 `--lang` startup smoke; E2E 11/11 +
+  11/11); find narrow-scaled wrap fix PASS 28/28 (de/es/ru/en at 760×500,
+  `text_percent` 125 + normal 1100×740); discard labels verified
+  fr/he/ar/uk/pl/ru, de fixed to `Löschen` (`73584a0`) and de-DE discard
+  recheck **9/9 PASS** on the final 0.1.2 build (fr-FR `Supprimer` spot-check
+  PASS; no missing glyphs; fits at 125%).
+- **M9 integration checks (2026-12-29):**
+  - Host patch `integration/rustyfiles-editor.patch` rebased to upstream
+    `main` `bf12bb7934bb2a8b9bd3da8c176888793aa9997a` (commit `64d4a40`):
+    `git apply --check` clean in a temp clone, rustfmt parse OK, standalone
+    logic compile/run confirms the gate (0.1.0/0.1.1 skip `uninstall`; 0.1.2
+    only exact `--uninstall`; none/other argument error). **Full host crate
+    compile/tests NOT run** — network unavailable / full blobless clone
+    incomplete. The patch is optional/unmerged and not required for 0.1.2.
+  - `scripts/test-addon.ps1`, `test-addon-lifecycle.ps1`,
+    `prepare-addon-entry.ps1` parse 0 errors PS 5.1 + 7.7.1;
+    `prepare-addon-entry.ps1` offline fixtures PASS PS 5.1/7 (new 0.1.2 + old
+    0.1.1 without `uninstall` requires `-LegacyRemovalReviewed`, inserts
+    `"uninstall": "--uninstall"` once after `locales`, preserves
+    `locales.zh-Hans`/other fields; existing 0.1.2/newer with `uninstall`
+    updates without gate; negatives with unexpected `uninstall`/legacy with
+    `uninstall` rejected; outputs byte-identical PS 5.1/7).
+  - `--uninstall` isolated (`RUSTYPAD_CONFIG_DIR` set) twice: exit 0, no
+    window/process, config unchanged, real HKCU untouched; real registry
+    uninstall not run (owner safety); association unit tests cover KTX
+    rollback. Real uninstall/registration not live-verified.
+  - Startup/Open error dismissal on the final 0.1.2 build: **real GUI checks
+    PASS 28/28.** Single missing path dialog closes cleanly with exit 0 via
+    Enter, Escape, OK click and WM_CLOSE/X (EN). Multi-path both orders
+    (`missing valid`, `valid missing`, EN): the valid tab opens clean, one
+    localized single-error dialog appears, WM_CLOSE is ignored while modal,
+    Enter/OK click dismiss keeps the document editable (typed marker, exact
+    recovery snapshot, title `*valid.txt`), Don't Save exits 0 with the
+    original file unchanged. RU quick pass PASS (localized dialog
+    `Не удалось открыть файл`/`ОК`, WM_CLOSE ignored, Escape dismisses, typing
+    works, localized unsaved dialog, exit 0). Honest limit: the native
+    File→Open dialog failure is not automated; the in-session dialog message
+    path is covered by the multi-path batch error over an open document +
+    structured-notice tests, and the message body was verified visually (not
+    as a UIA text node).
+- **Fresh upstream check (2026-12-29T17:54–17:58Z, source/docs/tags verified;
+  Releases API unavailable):** `main`
+  `bf12bb7934bb2a8b9bd3da8c176888793aa9997a`; workspace `1.3.6-beta.1`; tag
+  `v1.3.6-beta.1` exists (`97aa18ae...`), `v1.3.5` stable tag (`f64254b4...`);
+  `docs/addons.md` (10,891 B), `docs/addons/look.md` (6,290 B),
+  `docs/addons/catalogue.md` (6,473 B) byte-identical to `34496a8`;
+  `addons.json` 145,025 B, SHA-256 `3d2464fd...69361e3d`, 34 entries;
+  `rustypad` index 23 unchanged v0.1.1 with `locales.zh-Hans`, no `uninstall`;
+  still no generic settings/editor API and no upstream old-host uninstall gate;
+  look `language` text unchanged; host patch base `e3a96bd` is 554 commits
+  behind. Summary in `docs/UPSTREAM_TRACKING.md`; PR assessment in
+  `.agent/reports/0.1.2-pr-assessment.md`.
+- **PR assessment:** a RustyFiles code PR is **not required** for 0.1.2; the
+  host patch stays optional/unmerged/not gated. A catalog PR is required to
+  list 0.1.2 after a public release. **Old-host uninstall hazard:** unpatched
+  RustyFiles runs the live catalog's `uninstall` argument against whatever
+  version is installed, so do not add `uninstall` to the live catalog entry
+  without maintainer coordination (upstream version gate or agreed ordering).
+  `prepare-addon-entry.ps1` requires `-LegacyRemovalReviewed` before adding
+  the field for 0.1.2.
+
+### Known limitations (0.1.2)
+
+- 47 translations are AI-authored, not native-speaker reviewed; RTL text
+  renders right-to-left but layout stays left-to-right; native dialogs keep
+  their open-time language; no per-script font stacks.
+- Editor Font dialog below-fold focus does not auto-scroll at 125%; Arabic tab
+  label early ellipsis (cosmetic); find row wraps with left blank.
+- Recovery manager lists snapshots synchronously; no bulk/auto delete.
+- Tertiary contrast exceptions Light ~3.32, Dark card ~4.21 / window ~4.48;
+  custom colours/accents can lower contrast.
+- Large-doc modified mode undo-back stays modified; synchronous
+  Reopen/conflict reload/Replace All on large docs.
+- 11 symlink test bodies skip locally and have not yet run in public CI for
+  0.1.2; no code signing; ARM64 unsupported; physical DPI 125/150%, IME and
+  screen-reader speech not verified; GPUI limits (no ARIA live/hidden/disabled,
+  no global Tab traversal, modal background not hidden, no Alt mnemonics, no
+  High Contrast adaptation).
+- Drag-and-drop verified via real OLE drop in QA on M5c; Explorer manual
+  alternative Open remains listed; no hover overlay.
+- Host patch full host compile/tests pending (network); real Windows registry
+  registration/uninstall not live-verified; public 0.1.2 release, tag, CI,
+  HTTPS install/live look/Remove, catalog listing and real public 0.1.1 →
+  0.1.2 update untested; nothing pushed/tagged/published.
+- Native File→Open dialog failure is not automated (in-session message path
+  covered by multi-path batch error + structured-notice tests; message body
+  verified visually, not as a UIA text node). Curated 0.1.2 screenshots are
+  staged locally for owner review; tracked `docs/screenshots/` remain 0.1.1
+  until approved.
+
+### Pending owner steps (0.1.2)
+
+1. Review the local candidate and decide on release (owner-only external
+   actions; agents never push/tag/publish/PR).
+2. If released: push local `main` (includes all 0.1.2 commits; `origin/main`
+   and public release remain `v0.1.1`), create/push tag `v0.1.2` so GitHub
+   Actions `release.yml` builds/tests/audits and publishes the official ZIP
+   with `github-actions[bot]`. Never reuse local `dist\` hash/size as catalog
+   provenance. Keep `v0.1.0`/`v0.1.1` immutable.
+3. Before any catalog entry adds `"uninstall": "--uninstall"`: coordinate the
+   legacy-host hazard with the RustyFiles maintainer (no upstream gate exists
+   at `bf12bb79`). Then run the fixed `prepare-addon-entry.ps1` against the real
+   public release (with `-LegacyRemovalReviewed` only after that coordination),
+   supply the new VirusTotal link for the 0.1.2 ZIP, run upstream catalog tests
+   on a fresh checkout with the updated `addons.json`, verify public HTTPS
+   install/Open/live look/Remove and a real public 0.1.1 → 0.1.2 update in an
+   isolated stand, and open the catalog PR titled
+   `rustypad in the add-on list is 0.1.2`.
+4. Complete the owner manual checklist in local `docs/MANUAL_TESTING.md` (0.1.2
+   section: languages/RTL, tabs, encodings, large files, find, recents, font
+   dialog, session restore, recovery manager, startup/Open errors, real Windows
+   `.txt` registration on a disposable profile, host patch on a separate
+   RustyFiles checkout).
+5. Optional: run the 11 symlink tests locally with Developer Mode/elevated;
+   review the curated 0.1.2 screenshots staged in local
+   `dist\screenshots-0.1.2\` and decide whether to refresh the tracked
+   `docs/screenshots/` (currently 0.1.1). Final QA on the 0.1.2 build already
+   passed all checks with no defects.
+
+## Earlier local development notes — 2026-12-29 (now part of 0.1.2)
 
 Startup file errors now close the launch window on OK, Enter, Escape or
 window close. In-session Open errors still return to the editor. The Windows

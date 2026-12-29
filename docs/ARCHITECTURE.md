@@ -1,41 +1,318 @@
 # Architecture
 
-## Unreleased changes: editor integration
+## 0.1.2 — local release candidate (2026-12-29; not pushed, tagged, published or cataloged)
 
-`app::run` handles exact `--uninstall` before recovery. `associations.rs`
-provides opt-in, transactional Windows `.txt` registration and ownership-checked
-cleanup. The Settings dialog runs the registry operation on the background
-executor and opens Windows Default Apps on the UI thread after success.
-`look::startup_path` respects `RUSTYFILES_LOOK` and installed add-on layouts;
-standalone Windows launches also follow `%LOCALAPPDATA%\rustyfiles-addons\look.json`
-unless isolated. `FollowRustyFiles` stays the default; explicit local themes persist.
-The [F4 patch](../integration/) is compiled separately in RustyFiles.
-See [integration](INTEGRATION.md#editor-integration-unreleased) for ownership,
-removal and compatibility constraints. The 0.1.1 sections below describe the release.
+Repository version is **0.1.2** (`Cargo.toml`, `Cargo.lock` root,
+`assets/windows/rustypad.rc` `0,1,2,0`; bump commit `4795261`; final code HEAD
+`73584a0`). The latest public release/tag and catalog listing remain **0.1.1**
+(`v0.1.1` = `2f5f727`). All 0.1.2 commits are local; the local package
+`dist\rustypad-0.1.2-x64.zip` (7,120,196 bytes, SHA-256 `bd59802a...65f10ce`)
+is local-only. The 0.1.1 sections further below are kept as release history.
+
+### Module map (0.1.2)
+
+```text
+src/
+  main.rs          Windows GUI entry point (windows_subsystem = "windows")
+  lib.rs           Module exports and run()
+  cli.rs           Startup args (--theme, --lang, --open, --, multiple paths, exact --uninstall)
+  document.rs      Document metadata, modified check, cursor helpers
+  workspace.rs     Tab collection, active tab, per-tab state, close/tab policy
+  find.rs          Literal find/replace engine, Unicode-aware case/whole-word, matches/replace
+  encodings.rs     Encoding definitions, strict detection, decode/encode, representability
+  gutter.rs        Line-number gutter layout and paint helpers
+  fonts.rs         Editor font resolution/family/size helpers, recommended font list
+  recent.rs        recent.json model, atomic merge, menu list, missing-entry state
+  session.rs       Per-process metadata session files, dead-owner restore, 32 MiB budget
+  file_io.rs       Reading/writing, fingerprints, symlink resolution, ReplaceFileW, large-file I/O
+  file_dialog.rs   COM IFileOpenDialog/IFileSaveDialog dialogs, FileDialogError (no env changes)
+  look.rs          look.json schema, hex colours, path resolution, watcher
+  theme.rs         Appearance priority, semantic palettes, glass washes, component theme
+  materials.rs     Real Windows materials + HyperGlass (rf-glass) + fallbacks
+  settings.rs      JSON preferences outside the add-on folder (incl. 0.1.2 keys)
+  recovery.rs      Recovery snapshots, stale-temp cleanup, handoff, manager listing helpers
+  i18n.rs          Language enum/codes, match_tag, key catalog, template engine, locale loader
+  locales/         49 JSON catalogs (<code>.json, 230 keys each, embedded include_str!)
+  associations.rs  Opt-in per-user Windows .txt registration + ownership-checked cleanup
+  assets.rs        Embedded interface SVG icons
+  app/
+    mod.rs         Editor view/state, tabs, dialogs, menus, polling, recovery, input, actions
+    render.rs      Painting of chrome, tabs, gutter, find panel, dialogs, notices
+vendor/
+  gpui_renderer_d3d11/  Official 0.3.0 renderer with one-line topmost-target patch
+integration/
+  rustyfiles-editor.patch  Optional proposed host patch, rebased to bf12bb79 (unmerged)
+tests/             encodings, file_io, language, recent, recovery, session, settings,
+                   startup, theme_contrast, common/mod.rs
+scripts/           setup/run/check/build/package/addon-check/test-addon/
+                   test-addon-lifecycle/test-recovery-e2e/test-tabs-e2e/test-ui-e2e
+```
+
+`src/app.rs` was split into `src/app/mod.rs` + `src/app/render.rs` in M1 so tab
+and dialog logic stays separate from rendering. `app::run` handles exact
+`--uninstall` **before** settings/recovery/window startup; any other argument
+does not run cleanup. Settings, `recent.json`, session files and recovery stay
+outside the add-on folder.
+
+### Startup and data flow (0.1.2)
+
+```text
+app::run ──► exact single argument "--uninstall"? ──► associations::uninstall (headless, ownership-checked)
+args ──► cli::parse_startup_args ──► StartupOptions { paths, theme, lang, uninstall }
+settings.json ──► Settings::load (0.1.0 legacy fallback; new keys with defaults)
+RUSTYFILES_LOOK / exe-relative / installed %LOCALAPPDATA%\rustyfiles-addons\look.json
+        ──► LookWatcher::load_initial
+        ──► theme::resolve_appearance / language resolution (look > --lang > system)
+session::cleanup stale dead temp ──► dead-owner session (only if no CLI paths) ──► restore clean path tabs
+recovery::cleanup_stale_temps ──► find_recoverable (dead snapshot offer)
+Editor::new(window) ──► tabs/workspace ──► Materials::sync ──► apply_component_theme
+        ├─ open CLI paths as tabs (or restored clean path tabs) ──► overlay recovery offer if any
+        ├─ start_look_poll (500 ms) ──► live theme/font/language/material + structured notice refresh
+        ├─ start_glass_poll (50 ms Starting / 500 ms Running)
+        └─ per-tab InputEvent::Change ──► tab modified state, title, recovery schedule
+```
+
+Startup file errors (missing/unreadable/oversized/unsupported/binary) show a
+localized dialog; dismissing it (OK, Enter, Escape or window close) closes the
+launch window. In-session Open errors keep the current document open. Native
+Open/Save As dialogs capture their localized title/filter strings when opened.
+
+### Tabs and workspace (`workspace.rs`, `app/mod.rs`)
+
+- One window holds a `Workspace` of tabs; each tab owns its `Document`
+  (logical path, encoding, line ending, fingerprint), `Entity<TextareaState>`,
+  modified state, recovery snapshot state, find state, cursor/scroll and
+  per-tab encodings/load state. Switching tabs swaps the active editor entity;
+  document/undo history is never recreated or reset by look/language changes.
+- `Ctrl+Tab` / `Ctrl+Shift+Tab` cycle; `Ctrl+N` creates a tab; `Ctrl+W` closes
+  the active tab; closing modified tabs prompts sequentially. The tab strip
+  shows titles, modified marker and per-tab accessible roles/names/selected
+  state.
+- Multiple command-line paths open as tabs through the same safe open pipeline
+  (drag-and-drop also feeds this pipeline, max 20 files; folders skipped with
+  a localized notice; duplicate/error notices; no hover overlay).
+
+### Encodings (`encodings.rs`)
+
+- `Encoding` covers UTF-8 (with/without BOM), UTF-16 LE/BE (with/without BOM),
+  Windows-1251, Windows-1252, CP866 and KOI8-R. Detection is strict (valid BOM
+  / byte patterns / strict UTF-8); legacy, ambiguous or BOM-less UTF-16 files
+  require an explicit chooser with previews — never silent conversion. Binary
+  data/invalid sequences are refused.
+- Encoding conversion uses Windows APIs (`MultiByteToWideChar`/
+  `WideCharToMultiByte`), no new crate. Explicit **Save with encoding**,
+  **Reopen with encoding**, **Save as UTF-8**, conversion confirmation, and an
+  unrepresentable-character error (with samples) before disk is touched. The
+  chosen encoding is stored in the tab/document and recovery snapshot.
+
+### Large files (`file_io.rs`, `app/mod.rs`)
+
+- Hard caps: 32 MiB raw bytes / 64 MiB decoded; refusals are explicit localized
+  messages. Files over 8 MiB load in the background with progress and Cancel;
+  recovery snapshot writes over 2 MiB run in the background (the UI thread
+  stays responsive).
+- Large-document modified mode (>16 MiB): edits are tracked without keeping a
+  full second copy; undo back to the original content still reports modified
+  (documented limitation).
+- Long lines (>40 KB) use a wrap guard instead of per-line wrapping.
+- Known limits: Reopen, conflict reload and Replace All on large documents are
+  synchronous.
+
+### Find and replace (`find.rs`)
+
+- Literal search with optional case-sensitive and Unicode-aware whole-word
+  matching; match count / no-match status; `F3`/`Shift+F3`; replace one;
+  Replace All with confirmation and a single Undo step.
+- Per-tab panel (`Ctrl+F` / `Ctrl+H`); find highlights remain visible while the
+  panel is focused; panel controls wrap at narrow widths with 125% scaling and
+  expose keyboard focus and accessible names/roles.
+
+### Line numbers (`gutter.rs`)
+
+- Custom gutter separate from the editor text, default ON (`line_numbers:
+  true`), toggled from View. Numbers are rendered, never inserted into the
+  document or copied to the clipboard; width/typography scale with the editor
+  font and `text_percent`.
+
+### Recent files (`recent.rs`)
+
+- `recent.json` beside `settings.json` (config-dir isolated). 10 entries
+  stored, 5 shown in the File menu; atomic merge on open/save; Clear action;
+  missing paths are disabled and shown as `(not found)`. Paths only — never
+  document text.
+
+### Editor typography (`fonts.rs`, `theme.rs`)
+
+- Default editor font family follows the `look.json` UI font family (with a
+  monospace fallback chain) and size is `15 × text_percent` px.
+- Optional settings overrides `editor_font` and `editor_font_size` (9..=32 px)
+  via **Settings → Editor Font** (search/filter, recommended/all lists,
+  preview, Follow/Custom, keyboard navigation, focus rings). Live look updates
+  preserve document text, cursor and undo.
+
+### Session restore (`session.rs`)
+
+- `restore_session: true` default. A per-process
+  `session-<pid>-<stamp>.json` stores metadata only (logical paths, cursor
+  byte/anchor, scroll) — never document text. Only dead-owner sessions are
+  restored; only clean path tabs; a 32 MiB synchronous restore budget skips
+  files beyond it and shows a dismissible notice strip (EN/RU) explaining
+  skipped files. CLI paths skip restore. Stale dead temp files are cleaned.
+  Unsaved text is restored exclusively from recovery snapshots.
+
+### Recovery and recovery snapshots manager (`recovery.rs`, `app/mod.rs`)
+
+- Existing 0.1.1 hardening is retained per tab (canonical record names,
+  identity-checked single-record removal, synced handoff, stale-temp cleanup,
+  surfaced failures). Snapshots >2 MiB are written on a background thread.
+- **File → Recovery Snapshots…** opens a modal manager: pageable list (5 rows
+  per page) of dead and live snapshots with a live badge and this process's
+  own snapshots excluded; Restore opens the snapshot in a new tab via handoff;
+  Delete asks for confirmation (Cancel primary; Enter/Escape cancel; danger
+  Delete button) and removes only the single identity-checked record; Refresh.
+  Up/Down skip live rows; Tab cycles rows → Restore → Delete → Refresh → Close
+  → rows; Space/Enter activate; focus rings and accessibility roles. No bulk or
+  automatic deletion; listing is synchronous.
+
+### Settings (`settings.rs`)
+
+- Schema now includes `line_numbers` (default `true`), `editor_font` (default
+  null), `editor_font_size` (default null, 9..=32), `restore_session` (default
+  `true`) alongside `appearance`, `theme`, `word_wrap`. Migration from the
+  0.1.0 legacy file stays safe; tests in `tests/settings.rs` (8).
+
+### Localization (`i18n.rs`, `src/locales/*.json`)
+
+- 49 `Language` variants (`en`, `tr`, 47 RustyFiles locale codes) with
+  `match_tag` parity; 49 embedded JSON catalogs (230 keys: 159 fixed + 71
+  templates), lazy parse per language, English fallback, placeholder/plural/
+  control/bidi validation. Language choice: `look.json` `language` → `--lang`
+  → Windows system → English; system RTL tags map to English, explicit RTL
+  codes are opt-in. Live updates preserve content/cursor/undo and refresh
+  structured notices/open dialogs; native file dialogs keep open-time strings.
+  RTL text is shaped; layout stays LTR (GPUI 0.3.0 crates.io lacks layout
+  mirroring). Full contract in [LOCALIZATION.md](LOCALIZATION.md).
+
+### Accessibility and input
+
+- `F10` activates the menu bar: arrows wrap and skip disabled/separators/
+  sections, Left/Right switch menus, Enter/Space activate, Escape dismisses,
+  scroll to highlighted item, focus returns after actions.
+- Space activation happens on key-up to avoid `WM_CHAR` leaking a space into
+  the editor. Shared buttons use `Role::Button` with labels; tabs strip, find
+  panel, dialogs, recovery manager, font dialog, loading progress and editor
+  expose accessible names/roles/selected state; dialog/section focus rings are
+  drawn; session notice Escape dismisses.
+- GPUI 0.3.0 limits (documented, not worked around): no ARIA live/hidden/
+  disabled, no global Tab traversal, modal background is not hidden from UIA,
+  no Alt mnemonics, no High Contrast adaptation; UIA tree verified, screen
+  reader speech not automated.
+
+### Structured notices and dialogs
+
+- Dialog/notice bodies that need live translation use structured content
+  (key + parameters) evaluated at render time, so an open startup error or
+  notice retranslates when `look.json` language changes. Native file dialogs
+  cannot change once open.
+
+### Windows `.txt` registration and `--uninstall` (`associations.rs`)
+
+- **Settings → .txt files in Windows → Set up**: transactional per-user
+  registry writes under `HKCU\Software` (`Classes\rustypad.Text`,
+  `Classes\.txt\OpenWithProgids`, `RegisteredApplications`), `SHChangeNotify`,
+  then opens Windows Default Apps on the UI thread; registry work runs on the
+  background executor. Standalone registration uses the executable path;
+  installed add-ons require a `current` junction; portable add-ons without one
+  cannot register. `RUSTYPAD_CONFIG_DIR`/`RUSTYFILES_CONFIG_DIR` isolate from
+  system registration. `Remove listing` and exact `--uninstall` remove only
+  matching values owned by this copy, prune empty private keys and tolerate a
+  missing junction; shared keys remain; no settings/recovery/documents are
+  deleted. `winreg 0.56` (transactions) is used; unit tests use rolled-back
+  transactions under a synthetic root. Real registry registration/removal is
+  not live-verified. Catalog rollout prerequisite (old hosts run the live
+  catalog's `uninstall` argument against installed 0.1.0/0.1.1) is described
+  in [INTEGRATION.md](INTEGRATION.md#editor-integration-unreleased).
+
+### Standalone look and host patch
+
+- `look::startup_path` respects `RUSTYFILES_LOOK` and installed add-on layouts;
+  standalone Windows launches also follow
+  `%LOCALAPPDATA%\rustyfiles-addons\look.json` unless isolated. `FollowRustyFiles`
+  stays default; explicit local themes persist.
+- `integration/rustyfiles-editor.patch` is rebased to upstream `main`
+  `bf12bb7934bb2a8b9bd3da8c176888793aa9997a` (commit `64d4a40`; `git apply
+  --check` clean, rustfmt parse OK; full host crate compile/tests not run due
+  network). The patch adds an Add-ons page / F4 choice and skips `--uninstall`
+  for 0.1.0/0.1.1; it is optional and unmerged.
+
+### Testing strategy (0.1.2, 2026-12-29 local)
+
+- `check.bat` passed; `cargo test --locked -- --nocapture`: **480 reported
+  passed** = 355 unit + 17 `encodings` + 41 `file_io` + 10 `language` + 10
+  `recent` + 16 `recovery` + 7 `session` + 8 `settings` + 11 `startup` + 5
+  `theme_contrast`; **11 file-symlink test bodies skip locally** (Windows error
+  1314; fail closed under `CI`/`GITHUB_ACTIONS`) => **469 executed locally**;
+  public CI has not run for 0.1.2 yet.
+- Real-process E2E scripts (interactive desktop required, not in
+  `check.bat`/CI): final 0.1.2 build — `test-tabs-e2e.bat` 11/11
+  (`E2E_TABS_OK`), `test-recovery-e2e.bat` 11/11 (`E2E_RECOVERY_OK`),
+  `test-ui-e2e.bat` 25/25 (`E2E_UI_OK`, no flakes/retries, all processes
+  stopped); earlier 25/25 on the `bd37eb3` build (PS 5.1 ×2, `.bat`,
+  PS 7.7.1). `test-ui-e2e.ps1` covers 25 checks in six phases: F10
+  menus/settings, Select All refocus, find/replace confirm and save, live look
+  language `de`→`fr` and font dialog keyboard, recovery manager
+  Restore/Delete/Alt+D/close, session notice UIA Escape.
+- **Final QA on the 0.1.2 build (HEAD `73584a0`; release exe 17,378,304 B,
+  VERSIONINFO 0.1.2, SHA-256
+  `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`): ALL
+  PASS, no defects.** Verified keyboard/a11y after fixes, all 49 languages (22
+  scenarios, 49/49 startup smoke, 19-language layout sheets, live switches),
+  find wrap at 125% (28/28), de-DE discard recheck (9/9: `Nicht jetzt |
+  Löschen | Wiederherstellen`, `Löschen` == ButtonDelete, 125% fit, fr-FR
+  `Supprimer` spot-check, no missing glyphs), startup/Open error real GUI
+  checks (28/28: single missing path Enter/Escape/OK/WM_CLOSE/X; multi-path
+  both orders, valid tab clean, one localized error, modal WM_CLOSE ignored,
+  dismiss keeps doc editable, Don't Save exits 0 original unchanged; RU
+  quick pass). Details in `docs/PROJECT_STATUS.md`; curated 0.1.2 screenshots
+  (18 PNGs) staged for owner review in local `dist\screenshots-0.1.2\`,
+  tracked screenshots still 0.1.1.
+- Not covered automatically: physical DPI 125/150%, physical Cyrillic/IME,
+  screen-reader speech, real registry registration/removal, full host patch
+  compile/tests, public CI/release/HTTPS/catalog for 0.1.2, native File→Open
+  dialog failure automation (in-session message path covered by multi-path
+  batch error + structured-notice tests; body verified visually, not as UIA
+  text node).
+
+### Known limits (0.1.2)
+
+- 47 AI translations not native-speaker reviewed; RTL layout stays LTR; native
+  file dialogs keep open-time language; no per-script font stacks.
+- Default Editor Font dialog below-fold focus does not auto-scroll at 125%;
+  Arabic tab label early ellipsis (cosmetic); find row wraps with left blank.
+- Recovery manager lists snapshots synchronously; no bulk/auto delete.
+- Tertiary contrast exceptions in Light (~3.32) and Dark (~4.21 card / ~4.48
+  window); custom colours/accents can lower contrast.
+- Large-document mode undo-back stays modified; synchronous Reopen/conflict
+  reload/Replace All on large documents.
+- 11 file-symlink test bodies skip locally (not yet run in public CI for
+  0.1.2); no code signing; ARM64 unsupported; Start shortcuts remain the host's
+  responsibility; no generic add-on settings/editor API upstream.
+
+## 0.1.1 — Fixes and integration (released 2026-12-28; history)
 
 This document describes how rustypad is put together and why, so a new
-developer or AI agent can continue without reading chat history. The released
-version is **0.1.1 - Fixes and integration**, released 2026-12-28 as tag
-`v0.1.1` = `2f5f72737cc555e216760d1d3a391a53a1496925` on `main` (local `main`
-is 3 docs commits ahead of `origin/main`: `0168aa1`, `be6283e`, `b679e91`, not
-pushed; base commit `50229b4` plus 0.1.1 review/release commits; public CI run
-`52206337057` success; release workflow run `52209788540` both jobs success;
-release id `500278352`, 4 assets by `github-actions[bot]`, ZIP 6,575,782 bytes,
-SHA-256 `dafd1863...0a1c6e`). Catalog PR
-[#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was **merged** by
-maintainer `gelenmedya` on 2026-12-28T15:08:44Z (merge commit
-`9af801044d017ae152193ebc77310580fc39a352`; only `addons.json`, +9/-9;
-maintainer comment 2026-12-28T15:09:04Z confirmed the changes and ZIP hash),
-so the RustyFiles catalog now lists **0.1.1** (experimental) in Settings →
-Add-ons. 0.1.1 includes the COM file
-dialogs/optional RustyFiles picker and
-symlink-aware/`ReplaceFileW` saves described below. Review history: round 1 on base `50229b4` **APPROVE WITH
-FIXES** (no BLOCKER/HIGH; MEDIUM retarget-to-missing-target bug, MEDIUM stale
-0.1.0/0.2.0 version/docs, LOW/NIT items); round 2 on the full candidate
-**APPROVE WITH FIXES** (no BLOCKER/HIGH; documentation/wording findings plus
-optional LOW fingerprint hardening); all findings addressed and final delta
-re-review confirmed before the local commit. The planned 0.2.0 "Everyday
-comfort" features are not implemented. Agent-team configuration
+developer or AI agent can continue without reading chat history. The sections
+from the 0.1.1 overview below describe the **0.1.1** release: tag `v0.1.1` =
+`2f5f72737cc555e216760d1d3a391a53a1496925` on `main` at release (historical;
+the public repo/tag remain 0.1.1; local `main` now has the local 0.1.2
+commits); public CI run `52206337057` success; release workflow run
+`52209788540` both jobs success; release id `500278352`, 4 assets by
+`github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`.
+Catalog PR [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) was
+**merged** by maintainer `gelenmedya` on 2026-12-28T15:08:44Z, so the
+RustyFiles catalog lists **0.1.1** (experimental) in Settings → Add-ons. 0.1.1
+includes the COM file dialogs/optional RustyFiles picker and
+symlink-aware/`ReplaceFileW` saves described below. Agent-team configuration
 (`opencode.jsonc`, `.opencode/`, ignored `.agent/`) is separate from the
 product binary and described in `docs/AGENT_SYSTEM.md`.
 

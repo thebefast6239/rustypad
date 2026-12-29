@@ -25,33 +25,27 @@ window lifetimes, or when verifying Mica/Mica Alt/Acrylic/Solid/HyperGlass.
   documented change matches RustyFiles' `rf-gpui` fork. Apache-2.0 license kept
   in `vendor/gpui_renderer_d3d11/LICENSE-APACHE`; see `THIRD_PARTY_NOTICES.md`.
   Revisit only when upstream GPUI no longer needs it.
-- Upstream note (fresh audit 2026-12-28 verified `main` `fc23e843`,
-  "rustyfiles 1.3.5-beta.3"; 15 commits since `b7be8850` with zero net `.rs`
-  changes; `rf-glass` source unchanged; follow-up check 2026-12-28T03:09:52Z
-  found the same `main`, 0 commits since; earlier checks 2026-12-27 `b7be8850`,
-  `fc08c41`, catalog follow-up `f93bce69`/`c34d2e7c`; also fresh check
-  2026-12-29 `main` `fecd741a`): rustypad was listed in the RustyFiles add-on
-  catalog as 0.1.0 first (community, experimental; PR #7018 merged 2026-12-27),
-  and the catalog now lists **0.1.1** (experimental) after PR #7111 merged
-  2026-12-28T15:08:44Z. 0.1.1 is publicly released (tag `v0.1.1` = `2f5f727`; public CI run
-  `52206337057` success; release workflow run `52209788540` both jobs success;
-  release id `500278352`, 4 assets by `github-actions[bot]`, ZIP 6,575,782
-  bytes, SHA-256 `dafd1863...0a1c6e`); its updated catalog entry/patch were
-  generated from the real release and upstream catalog tests passed (13/13
-  `addons_page`, 1/1 `who_made_an_addon`); catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) (title `rustypad
-  in the add-on list is 0.1.1`, head `5627d0a`, base `fc23e843`, only
-  `addons.json` +9/-9) was merged 2026-12-28T15:08:44Z (merge commit
-  `9af80104`), so the catalog lists 0.1.1 (experimental); fresh 2026-12-29
-  upstream `main` `fecd741a` has 29 entries, `rustypad` index 23, last
-  `rustytree`, entry equal to `dist/addons-entry.json`; `docs/addons.md` gained
-  a Start-menu shortcut rule (no impact on rustypad); releases API rate-limited
-  (403), stable/prerelease not re-queried on 2026-12-29.
-  `rf-gpui` pin unchanged (`99997d0a...`). Earlier `crates/rf-glass/src/engine.rs`
-  changed +63/-7 since `11c2033` (Windows 10/Dock glass internals, no public
-  API change, not in our pinned rev; rustypad targets Windows 11 and falls back
-  on failure). Keep the pin `d8a815d`; do not update automatically; treat as a
-  separate dependency task with material tests.
+- Upstream/status note (fresh check **2026-12-29 evening 17:54–17:58Z**,
+  source/docs/tags; Releases API unavailable): `main`
+  `bf12bb7934bb2a8b9bd3da8c176888793aa9997a` (workspace `1.3.6-beta.1`, tags
+  `v1.3.6-beta.1`/`v1.3.5`), `addons.json` 145,025 B, 34 entries, `rustypad`
+  index 23 unchanged at 0.1.1 with `locales.zh-Hans`, no `uninstall`;
+  `docs/addons.md`, `docs/addons/look.md`, `docs/addons/catalogue.md` unchanged
+  vs `34496a8`; `rf-glass` source unchanged (pin stays `d8a815d`); no generic
+  settings/editor API; no upstream old-host uninstall gate. Earlier:
+  2026-12-29 `fecd741a` (29 entries), 2026-12-28 `fc23e843` (zero net `.rs`
+  changes since `b7be8850`), 2026-12-27 `fc08c41`/`b7be8850`. rustypad
+  0.1.1 is publicly released (tag `v0.1.1` = `2f5f727`; release id `500278352`,
+  ZIP 6,575,782 B, SHA-256 `dafd1863...0a1c6e`) and listed in the catalog
+  (PR #7111 merged 2026-12-28T15:08:44Z). Repository version 0.1.2 is a
+  **local release candidate** (2026-12-29; final code HEAD `73584a0`; not
+  pushed/tagged/published/cataloged); M7 syntax/Markdown deferred to 0.1.3;
+  local checks `check.bat` exit 0, `cargo test --locked` 480 passed / 11
+  symlink skips (469 executed; public CI not yet run for 0.1.2). `rf-gpui` pin
+  unchanged (`99997d0a...`). Earlier `crates/rf-glass/src/engine.rs` changed
+  +63/-7 since `11c2033` (Windows 10/Dock glass internals, no public API
+  change, not in our pinned rev). Keep the pin `d8a815d`; do not update
+  automatically; treat as a separate dependency task with material tests.
 
 ## Verified rf-glass API used by rustypad (`src/materials.rs`)
 

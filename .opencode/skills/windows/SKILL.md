@@ -10,22 +10,29 @@ platform questions. Target: Windows 11 x64; non-UI logic kept portable.
 
 ## Verified API usage in the repository
 
-- `windows` crate **0.62.2** direct dependency (version unchanged; third-party
-  `Cargo.lock` pins unchanged, root `rustypad` version updated to 0.1.1) with
-  features: `Win32_Foundation`, `Win32_Globalization`,
-  `Win32_Graphics_Dwm`, `Win32_Security` and `Win32_Security_Authorization`
-  (used by the Windows DACL test: `GetNamedSecurityInfoW`/
-  `ConvertSecurityDescriptorToStringSecurityDescriptorW`),
+- `windows` crate **0.62.2** direct dependency with features:
+  `Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`,
+  `Win32_Security` and `Win32_Security_Authorization` (Windows DACL test:
+  `GetNamedSecurityInfoW`/`ConvertSecurityDescriptorToStringSecurityDescriptorW`),
   `Win32_System_Com`, `Win32_System_Registry`, `Win32_Storage_FileSystem`
   (`ReplaceFileW`, `SetFileAttributesW`), `Win32_System_Threading`,
-  `Win32_UI_Shell` + `Win32_UI_Shell_Common` (`COMDLG_FILTERSPEC`).
-  `Win32_UI_Controls_Dialogs` was removed when the dialogs moved to COM.
+  `Win32_System_Time`, `Win32_UI_Shell` + `Win32_UI_Shell_Common`
+  (`COMDLG_FILTERSPEC`), `Win32_UI_WindowsAndMessaging`.
+  `Win32_UI_Controls_Dialogs` was removed when dialogs moved to COM.
+- `winreg 0.56` (`transactions` feature) direct Windows dependency added in the
+  0.1.2 line for opt-in per-user `.txt` registration and cleanup
+  (`src/associations.rs`). Encodings use Windows code pages
+  (`MultiByteToWideChar`/`WideCharToMultiByte`), no new crate. Repository
+  version is **0.1.2 local release candidate** (2026-12-29; latest public
+  release/catalog is 0.1.1); 0.1.2 adds no network/runtime crate.
 - Every `unsafe` block must have a `// SAFETY:` comment and justification.
   Current unsafe sites: `src/file_dialog.rs` (COM dialogs + STA COM thread),
   `src/file_io.rs` (`ReplaceFileW` + Windows test helpers), `src/i18n.rs`
   (`GetUserDefaultUILanguage`), `src/materials.rs` (DWM build read / dark mode /
   backdrop), `src/recovery.rs` (`OpenProcess` + `GetExitCodeProcess` +
-  `CloseHandle`), `src/theme.rs` (registry accent read), vendor renderer patch.
+  `CloseHandle`), `src/theme.rs` (registry accent read), `src/encodings.rs`
+  (Windows code-page conversion), `src/associations.rs` (shell change notify),
+  vendor renderer patch.
 - `raw-window-handle` 0.6 obtains native HWND from GPUI `Window`
   (`materials::hwnd_of`, `file_dialog` owner handle).
 - Open / Save As dialogs (`src/file_dialog.rs`, 0.1.1):
@@ -78,8 +85,37 @@ platform questions. Target: Windows 11 x64; non-UI logic kept portable.
   (`CurrentBuild`/`CurrentBuildNumber`; fallback 0 means capable and DWM decides).
 - System accent: read-only `RegGetValueW` on
   `HKCU\Software\Microsoft\Windows\DWM\AccentColor`. No registry writes.
-- UI language: `GetUserDefaultUILanguage` read-only. Supported UI languages are
-  English and Russian; unknown codes fall back to English.
+- UI language: `GetUserDefaultUILanguage` read-only. Since 0.1.2 all 49
+  RustyFiles languages are supported (`en`, `tr` + 47 locale codes; embedded
+  `src/locales/*.json`), with English fallback; system RTL tags
+  `ar`/`he`/`iw`/`fa` map to English (host parity), explicit codes are opt-in.
+- Encodings (`src/encodings.rs`, 0.1.2): UTF-8 (+BOM), UTF-16 LE/BE (BOM and
+  BOM-less), Windows-1251, Windows-1252, CP866, KOI8-R via Windows code-page
+  APIs; strict detection, explicit chooser with previews for legacy/ambiguous/
+  BOM-less UTF-16, explicit Save/Reopen with encoding, Save as UTF-8,
+  conversion confirmation, unrepresentable-character error before disk touch.
+  Read cap raised to 32 MiB raw / 64 MiB decoded; background load >8 MiB with
+  progress/Cancel; background recovery writes >2 MiB; large-doc modified mode
+  >16 MiB; long-line wrap guard >40 KB.
+- `.txt` registration (`src/associations.rs`, 0.1.2 development builds):
+  transactional per-user writes under `HKCU\Software` for
+  `Classes\rustypad.Text` (owner/command/icon/capabilities),
+  `Classes\.txt\OpenWithProgids` named value `rustypad.Text` and
+  `RegisteredApplications` named value `rustypad`; `SHChangeNotify`; opens
+  Windows Default Apps with `ms-settings:defaultapps?registeredAppUser=rustypad`
+  from the UI thread after the background registry transaction succeeds. No
+  elevation; `UserChoice` untouched. Installed add-on needs a `current`
+  junction; standalone uses the real path; `RUSTYPAD_CONFIG_DIR` or
+  `RUSTYFILES_CONFIG_DIR` isolates from system registration; setup rejects
+  conflicting values and `%` in paths. Cleanup checks ownership, removes only
+  matching values, prunes empty private keys, tolerates a missing junction;
+  shared keys remain. **Only the exact single argument `--uninstall`** runs
+  headless cleanup before settings/recovery/UI startup (other arguments do
+  not). Real registry registration/removal is NOT live-verified; unit tests
+  use rolled-back synthetic transactions. Isolated `--uninstall` left real
+  HKCU untouched. **Do not add catalog `uninstall` before maintainer
+  coordination** (unpatched hosts run the live catalog argument against
+  installed 0.1.0/0.1.1).
 - Process liveness for recovery (`src/recovery.rs`): `OpenProcess(
   PROCESS_QUERY_LIMITED_INFORMATION, false, pid)`, `GetExitCodeProcess`
   (`STILL_ACTIVE == 259`), `CloseHandle`; `ERROR_ACCESS_DENIED` treated as
@@ -109,18 +145,24 @@ platform questions. Target: Windows 11 x64; non-UI logic kept portable.
 - File dialog path conversion must stay UTF-16 safe; avoid panics on unusual
   paths. Never use `.unwrap()`/`.expect()` on user paths/filesystem data.
 - Settings `%APPDATA%\rustypad\settings.json` (legacy
-  `%APPDATA%\RustyPad\settings.json` read fallback only); recovery
-  `%LOCALAPPDATA%\rustypad\recovery`; override for tests/isolated stand is
-  `RUSTYPAD_CONFIG_DIR` (settings + recovery beside it). Never write settings
-  or recovery inside the versioned add-on folder.
+  `%APPDATA%\RustyPad\settings.json` read fallback only; 0.1.2 keys
+  `line_numbers`, `editor_font`, `editor_font_size`, `restore_session`);
+  `recent.json` and metadata-only `session-<pid>-<stamp>.json` beside settings;
+  recovery `%LOCALAPPDATA%\rustypad\recovery`; override for tests/isolated
+  stand is `RUSTYPAD_CONFIG_DIR` (settings + recents + session + recovery
+  beside it). Never write settings, recents, session or recovery inside the
+  versioned add-on folder; never put document text in them (recovery snapshots
+  in the recovery folder are the only place).
 - `RUSTYFILES_LOOK` env var overrides look path; else two folders above exe
   folder (`<add-ons>\<id>\<version>\rustypad.exe` → `<add-ons>\look.json`).
 
 ## Limits and cautions
 
-- No code signing, no admin requirement, no autostart/tasks/services/registry
-  writes/file associations; no network client in rustypad.
-- Saving (0.1.1, released 2026-12-28): symbolic links and
+- No code signing, no admin requirement, no autostart/tasks/services; published
+  0.1.1 is read-only on the registry; 0.1.2 development builds write
+  per-user `.txt` registration keys only on explicit user action; no network
+  client in rustypad.
+- Saving (0.1.1+, released 2026-12-28): symbolic links and
   junctions are resolved (`resolve_target`: canonicalize parent folder, then
   follow the leaf link chain via `read_link`/`symlink_metadata` up to 64 hops,
   absolute and relative targets) and the resolved target is updated in place;

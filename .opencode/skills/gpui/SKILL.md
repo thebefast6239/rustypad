@@ -26,19 +26,25 @@ Use for any UI, editor state, event, theme, focus, window or API change.
   `gpui-component-1.1.0/`; pinned RustyFiles checkout under
   `~/.cargo/git/checkouts/rustyfiles-*/d8a815d/`.
 
-## Architecture map
+## Architecture map (0.1.2, 2026-12-29)
 
-- `src/app.rs` — `Editor` GPUI view (single window, single document). Holds
-  `Document`, `Entity<TextareaState>`, modified flag, dialogs/menu state
-  (including the localized `FileDialogError` modal and the Save As retarget
-  error), `Settings`, resolved appearance/fonts/language, `LookWatcher`,
-  `Materials`, `RecoveryState` and focus handles. Do not split by rewriting
-  stable code.
-- `src/look.rs` — pure look.json parsing/watcher. `src/theme.rs` — appearance
-  priority, semantic palettes, `glass_washes`, font resolution,
-  `apply_component_theme`. `src/materials.rs` — DWM + HyperGlass controller.
-  `src/settings.rs`, `src/recovery.rs`, `src/file_io.rs`, `src/document.rs`,
-  `src/cli.rs`, `src/i18n.rs`, `src/file_dialog.rs`, `src/assets.rs`.
+- `src/app/mod.rs` + `src/app/render.rs` — `Editor` GPUI view/state and
+  painting split in M1. Single window with **multiple document tabs**
+  (`src/workspace.rs`): per-tab `Document`, `Entity<TextareaState>`, modified
+  flag, encoding/fingerprint, recovery, find state, cursor/scroll; dialogs/menu
+  state (file-dialog error, Save As retarget error, encoding chooser, recovery
+  snapshots manager, Editor Font, session notice), `Settings`, resolved
+  appearance/fonts/language, `LookWatcher`, `Materials`, `RecoveryState`, F10
+  menu keyboard, accessibility roles/focus rings, focus handles. Do not split
+  further by rewriting stable code.
+- Pure/logic modules: `src/workspace.rs` (tab policy), `src/find.rs`
+  (case/Unicode whole-word/replace), `src/encodings.rs` (UTF-16/legacy
+  code pages via Windows API), `src/gutter.rs`, `src/fonts.rs`,
+  `src/recent.rs`, `src/session.rs` (metadata-only sessions), `src/look.rs`,
+  `src/theme.rs`, `src/materials.rs`, `src/settings.rs`, `src/recovery.rs`,
+  `src/file_io.rs`, `src/document.rs`, `src/cli.rs`, `src/i18n.rs` +
+  `src/locales/*.json` (49 languages), `src/file_dialog.rs`,
+  `src/associations.rs`, `src/assets.rs`.
 - Keep pure decisions outside GPUI window code where practical so they remain
   unit-testable without creating a window.
 
@@ -107,52 +113,72 @@ cargo build --release --locked
 ## Known limitations / cautions
 
 - No headless UI test harness; pure logic has unit tests and visual checks are
-  manual/real captures. Do not claim GUI checks you did not perform. A real
-  process window-message script exists for recovery (`test-recovery-e2e.bat`),
-  not for general UI review.
-- Recovery writes serialise and write the whole document JSON synchronously on
-  the UI thread every ≤2 s while typing/paused (large 16 MiB documents may
-  jank; not benchmarked).
-- Single window/document; 0.1.0 was listed in RustyFiles first (experimental,
-  PR #7018 merged 2026-12-27; 24th of 25 entries at `fc23e843`/`b7be8850`),
-  and the catalog now lists **0.1.1** (experimental) after PR #7111 merged
-  2026-12-28T15:08:44Z (merge commit `9af80104`; fresh 2026-12-29 upstream
-  `main` `fecd741a`, 29 entries, `rustypad` index 23, last `rustytree`).
-  **0.1.1 — Fixes and integration** is released (tag `v0.1.1` = `2f5f727` on
-  `main`; public CI run `52206337057` success; release run `52209788540` both
-  jobs success; release id `500278352`, published 2026-12-28, 4 assets by
-  `github-actions[bot]`, ZIP 6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`; the
-  RustyFiles catalog now lists 0.1.1 — catalog PR
-  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) merged by
-  maintainer `gelenmedya` on 2026-12-28T15:08:44Z, merge commit
-  `9af801044d017ae152193ebc77310580fc39a352`, only `addons.json` +9/-9): RustyFiles-style COM file dialogs
-  (`IFileOpenDialog`/`IFileSaveDialog`, `FileDialogError` localized modal error
-  on failure, Cancel = `Ok(None)`, optional RustyFiles picker via its per-user
-  hook when enabled, standard Windows dialog otherwise; **no environment
-  mutation** — `RUSTYFILES_CONFIG_DIR`/`RUSTYFILES_INSTANCE`/
-  `RUSTYFILES_MULTI_INSTANCE`/`RUSTYFILES_LOOK` inherited unchanged, the
-  earlier clearing was removed) and symlink-aware/`ReplaceFileW` save safety
-  (retargeted-link conflict dialog has only Cancel + Reload from Disk; Save As
-  retarget race for a different path shows `save_as_retargeted_message`, whose
-  strings/pure retarget logic are tested while the app branch is code-inspected
-  only and the race is not automated; `resolve_target` captures `logical_path`
-  in the same pass so both fingerprint fields come from one resolution);
-  locally tested (`cargo test --locked` reports 138 passed = 81 unit + 35
-  `file_io` + 16 `recovery` + 6 `startup`; 127 tests actually executed locally;
-  11 file-symlink test bodies skip locally and are not counted as verified
-  locally — the fail-closed helper plus passing CI `52206337057` and release
-  build job `161450786533` mean they ran in CI, inferred because raw CI logs
-  require GitHub sign-in). Independent review: round 1 on base `50229b4` **APPROVE WITH FIXES** (no
-  BLOCKER/HIGH), round 2 on the full candidate **APPROVE WITH FIXES** (no
-  BLOCKER/HIGH; documentation/wording findings plus optional LOW fingerprint
-  hardening); all findings addressed and final delta re-review confirmed before
-  the local commit. Tabs/find-replace/line numbers and the rest of the
-  Everyday comfort features are planned for **0.2.0 only** and not implemented
-  in 0.1.1. RustyFiles has no generic add-on settings/editor contract
-  (`has_settings("rustypad") == false`); a Settings page / "default text
-  editor" toggle requires upstream changes and is not implemented in 0.1.1
-  (manual `text_editor_path` workaround only).
-- Windows DPI 125/150%, physical Cyrillic/IME and real drag/snap remain manual
-  checklist items unless explicitly verified.
+  manual/real captures. Do not claim GUI checks you did not perform. Real
+  process window-message scripts exist: `test-recovery-e2e.bat` (11 checks),
+  `test-tabs-e2e.bat` (11 checks), `test-ui-e2e.bat` (25 checks: F10
+  menus/settings, Select All refocus, find/replace, look language de→fr live +
+  font dialog keyboard, recovery manager, session notice UIA Escape); they
+  need an interactive desktop and are not in `check.bat`/CI.
+- Recovery writes: whole-document JSON timers on the UI thread every ≤2 s while
+  typing/paused, but writes **>2 MiB run on a background thread** (0.1.2).
+  Large-doc modified mode >16 MiB; long-line wrap guard >40 KB.
+- **0.1.2 — Everyday comfort and full localization — is a local release
+  candidate** (2026-12-29; version 0.1.2 in `Cargo.toml`/lock/rc; bump
+  `4795261`; final code HEAD `73584a0`; all commits local, **not pushed,
+  tagged, published or cataloged**). Latest public release/catalog remains
+  **0.1.1** (tag `v0.1.1` = `2f5f727`; catalog PR
+  [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) merged
+  2026-12-28T15:08:44Z; catalog lists 0.1.1 experimental). Fresh upstream
+  check 2026-12-29T17:54–17:58Z: `main`
+  `bf12bb7934bb2a8b9bd3da8c176888793aa9997a`, `addons.json` 145,025 B, 34
+  entries, `rustypad` index 23 unchanged 0.1.1 with `locales.zh-Hans`, no
+  `uninstall`; no generic settings/editor API; no upstream uninstall gate;
+  Releases API unavailable.
+- 0.1.2 GPUI/UI facts: multi-document tabs (`src/workspace.rs`); custom line
+  number gutter default ON (`src/gutter.rs`); find/replace panel per tab
+  (`src/find.rs`, wraps at narrow scaled sizes); Editor Font dialog
+  (`src/fonts.rs`) with Follow/Custom, preview, search and keyboard; recovery
+  snapshots manager modal (5-row paging, live/dead rows, identity-checked
+  Delete with Cancel primary, Tab cycle, focus rings, a11y roles); session
+  restore metadata-only (`src/session.rs`) + dismissible notice strip; F10
+  menu keyboard; Space activation on key-up (avoids `WM_CHAR` leak);
+  structured notices retranslate open dialogs live; 49 languages embedded
+  (`src/locales/*.json`) with `look.json` language live; RTL text shaped but
+  **layout stays LTR** (crates.io GPUI 0.3.0 lacks `set_layout_rtl`); native
+  file dialogs keep open-time language; no per-script font stacks (DirectWrite
+  fallback verified in QA for CJK/Indic/Khmer/Thai/Arabic/Hebrew/Persian/
+  Armenian/Georgian/Greek); contrast tests pass essentials with documented
+  Light/Dark tertiary exceptions; GPUI limits: no ARIA live/hidden/disabled, no
+  global Tab traversal, modal background not hidden, no Alt mnemonics, no High
+  Contrast adaptation.
+- 0.1.2 local checks (2026-12-29): `check.bat` exit 0; `cargo test --locked`
+  reports 480 passed (355 lib + 17 encodings + 41 file_io + 10 language + 10
+  recent + 16 recovery + 7 session + 8 settings + 11 startup + 5
+  theme_contrast), 11 file-symlink bodies skip locally (`Windows error 1314`;
+  469 executed; public CI not yet run for 0.1.2). **Final QA on the 0.1.2 build
+  (HEAD `73584a0`; release exe 17,378,304 B, VERSIONINFO 0.1.2, SHA-256
+  `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`): ALL
+  PASS, no defects** — final E2E tabs 11/11, recovery 11/11, UI E2E 25/25
+  (`E2E_UI_OK`, no flakes/retries); **de-DE discard recheck 9/9**
+  (`Nicht jetzt | Löschen | Wiederherstellen`, `Löschen` == ButtonDelete; Not
+  Now keeps snapshot/original; Löschen removes snapshot, leaves original;
+  fits at 125%; fr-FR `Supprimer` spot-check PASS; no missing glyphs);
+  **startup/Open error real GUI checks 28/28** (single missing path
+  Enter/Escape/OK/WM_CLOSE/X; multi-path both orders, valid tab clean, one
+  localized error, modal WM_CLOSE ignored, dismiss keeps doc editable, Don't
+  Save exits 0 original unchanged; RU quick pass; native File→Open dialog
+  failure not automated, in-session message path covered by multi-path batch
+  error + structured-notice tests, body verified visually not as UIA text
+  node). GUI QA passed keyboard/a11y after fixes, 49 languages (22/22
+  scenarios, 49/49 smoke, 19 layouts, live switches), find wrap 28/28. Curated
+  18 owner screenshots staged in local `dist\screenshots-0.1.2\`; tracked
+  `docs/screenshots/` remain 0.1.1 until approved. M7 syntax highlighting +
+  Markdown preview **deferred to 0.1.3** (no code).
+- 0.1.1 history: COM dialogs + optional picker (no env mutation); symlink-aware
+  `ReplaceFileW` save safety; review rounds 1/2 **APPROVE WITH FIXES** (no
+  BLOCKER/HIGH), findings addressed, delta re-review confirmed; 138 tests
+  reported / 127 local; 11 symlink tests ran in CI per fail-closed helper.
+- Windows DPI 125/150%, physical Cyrillic/IME, screen-reader speech and real
+  drag/snap remain manual checklist items unless explicitly verified.
 - Local GPUI renderer patch is required for HyperGlass on official GPUI 0.3.0;
   revisit on any GPUI update.

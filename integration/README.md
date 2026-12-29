@@ -1,9 +1,18 @@
 # rustypad in RustyFiles Settings
 
-`rustyfiles-editor.patch` is a proposed change to **RustyFiles** for Windows,
-based on [e3a96bd](https://github.com/gelenmedya/rustyfiles/commit/e3a96bd7d25b89a61e3a8f1fc2baf2e6011969d4).
+`rustyfiles-editor.patch` is a proposed change to **RustyFiles** for Windows.
 It is separate from the rustypad executable and catalog. Installing rustypad
 alone cannot add pages to the host.
+
+Rebased on 2026-12-29 onto upstream `main`
+[`bf12bb79`](https://github.com/gelenmedya/rustyfiles/commit/bf12bb7934bb2a8b9bd3da8c176888793aa9997a)
+(earlier base: `e3a96bd`); `git apply --check` was clean in a temporary clone and
+rustfmt parsed the patched file, but the full host crate was **not** compiled or
+tested (network unavailable). The patch is optional, unmerged and not required
+for rustypad 0.1.2. Its removal gate skips `--uninstall` for 0.1.0/0.1.1 and
+runs it only for 0.1.2+ when the cleanup argument is valid; the catalog
+`uninstall` field still needs maintainer coordination (see the rollout notes
+below and `docs/INTEGRATION.md`).
 
 The host already manages Start shortcuts for openable add-ons after
 [PR #7238](https://github.com/gelenmedya/rustyfiles/pull/7238). The patch

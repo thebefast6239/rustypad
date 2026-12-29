@@ -1,8 +1,12 @@
 # RustyFiles integration research and contract
 
-## Editor integration (unreleased)
+## Editor integration (0.1.2 local release candidate; latest public release 0.1.1)
 
-The released add-on and catalog remain at 0.1.1. Three independent choices
+**Status 2026-12-29:** the repository is at version **0.1.2** as a **local
+release candidate** (final code HEAD `73584a0`; all commits local, not pushed,
+tagged, published or cataloged). The latest public release and catalog listing
+remain **0.1.1**. The local package `dist\rustypad-0.1.2-x64.zip` (7,120,196
+bytes, SHA-256 `bd59802a...65f10ce`) is local-only. Three independent choices
 determine how a file opens:
 
 - **Start and HyperSearch** use shortcuts managed by installed RustyFiles
@@ -17,14 +21,30 @@ determine how a file opens:
   in separate processes with `--` before each path. The choice also works
   without a `current` junction. Remove resets only that selection. The host
   displays launch errors. A missing add-on outside normal removal requires
-  selecting Automatic or another editor.
-- **Windows `.txt`** is an explicit action in the development editor:
+  selecting Automatic or another editor. **Host patch status:** rebased to
+  upstream `main` `bf12bb7934bb2a8b9bd3da8c176888793aa9997a` (commit
+  `64d4a40`); `git apply --check` clean in a temp clone and rustfmt parse OK;
+  the standalone gate logic compiles/runs (0.1.0/0.1.1 skip `uninstall`; 0.1.2
+  only exact `--uninstall`; none/other argument error). **Full host crate
+  compile/tests were NOT run** — network unavailable / blobless clone
+  incomplete. The patch is optional, unmerged and not required for 0.1.2; do
+  not gate the release or catalog on it.
+- **Windows `.txt`** is an explicit action in the 0.1.2 development editor:
   Settings → .txt files in Windows → Set up. It registers a candidate for this
   user, calls `SHChangeNotify`, and opens
   [Default Apps](https://learn.microsoft.com/windows/apps/develop/launch/launch-default-apps-settings)
   with `ms-settings:defaultapps?registeredAppUser=rustypad`. The user chooses
   `.txt` and confirms the editor. This does not intercept `notepad.exe`, change
-  `UserChoice`, or write a RustyFiles setting. No elevation is requested.
+  `UserChoice`, or write a RustyFiles setting. No elevation is requested. The
+  released 0.1.1 ZIP does not contain this feature (read-only registry access).
+- **Look language (0.1.2):** rustypad follows the resolved `language` from
+  `look.json` live for all 49 RustyFiles languages (English fallback; the
+  launch argument may still say `system`). This needed no upstream change;
+  upstream still has no per-add-on language selection.
+- **Look following standalone:** standalone Windows launches also follow the
+  installed `%LOCALAPPDATA%\rustyfiles-addons\look.json` unless isolated
+  (`RUSTYPAD_CONFIG_DIR`/`RUSTYFILES_CONFIG_DIR`); `FollowRustyFiles` stays
+  default and explicit local themes persist.
 
 `src/associations.rs` uses a transaction under `HKCU\Software` for
 `Classes\rustypad.Text` (owner, command, icon and capabilities),
@@ -38,19 +58,73 @@ registration. Setup rejects conflicting values and paths containing `%`.
 Cleanup checks ownership, removes only matching values, prunes empty private
 keys and tolerates a missing junction. Shared keys remain. Select a different
 Windows default first. Only the exact single argument `--uninstall` performs
-headless cleanup, before any settings, recovery or UI startup.
+headless cleanup, before any settings, recovery or UI startup (any other
+argument does not run cleanup).
 
-**Catalog rollout prerequisite.** RustyFiles reads `uninstall` from the
-current catalog even when an older release is installed. On unpatched hosts
+**Catalog rollout prerequisite (owner decision; unresolved).** RustyFiles
+reads `uninstall` from the *current* catalog even when an older release is
+installed, and **no upstream version gate exists** on `bf12bb79` (verified:
+`git log -S'uninstall' e3a96bd..main` is empty). On unpatched hosts
 0.1.0/0.1.1 would open a normal window for this unknown flag, potentially
-show recovery, and be terminated after up to two minutes. Coordinate a safe
-rollout with the maintainer before adding this field. The host patch skips
-legacy versions and retains newer installations if the cleanup argument is
-missing or invalid, spawning fails, cleanup fails or the wait times out.
-The entry generator requires `-LegacyRemovalReviewed` to introduce the
-field for a release newer than 0.1.1. Never attach it to the old releases.
-`-SkipPackage` with a reused local ZIP omits the field; rebuild from source
-for lifecycle testing. Do not distribute this development build as 0.1.1.
+show recovery, and be terminated after up to two minutes. Therefore:
+**do not add `"uninstall": "--uninstall"` to the live catalog entry until a
+safe rollout is agreed with the maintainer** (an upstream gate, or a
+maintainer-approved ordering/announcement). Until then a 0.1.2 catalog entry
+without `uninstall` is blocked on maintainer guidance, not decided silently by
+agents. The host patch skips legacy versions and retains newer installations
+if the cleanup argument is missing or invalid, spawning fails, cleanup fails
+or the wait times out. The entry generator requires `-LegacyRemovalReviewed`
+to introduce the field for a release newer than 0.1.1; never attach it to the
+old releases. `-SkipPackage` with a reused local ZIP omits the field; rebuild
+from source for lifecycle testing. Do not distribute this development build
+as 0.1.1.
+
+**0.1.2 local integration checks (2026-12-29):**
+
+- `scripts/test-addon.ps1`, `test-addon-lifecycle.ps1`,
+  `prepare-addon-entry.ps1` parse with 0 errors in PS 5.1 and 7.7.1.
+- `prepare-addon-entry.ps1` offline fixtures PASS in PS 5.1 and 7: new 0.1.2
+  plus old 0.1.1 without `uninstall` requires `-LegacyRemovalReviewed`, inserts
+  `"uninstall": "--uninstall"` once after `locales`, preserves
+  `locales.zh-Hans` and other fields; existing 0.1.2/newer with `uninstall`
+  updates without the gate; unexpected `uninstall` and legacy-with-`uninstall`
+  negatives are rejected; outputs are byte-identical between PS 5.1 and 7.
+- `--uninstall` isolated twice (`RUSTYPAD_CONFIG_DIR` set): exit 0, no
+  window/process, config unchanged, real HKCU untouched. Real registry
+  uninstall was **not** run (owner safety); association logic is covered by
+  unit tests using KTX rollback under a synthetic root. Real `.txt`
+  registration/removal and Default Apps flow are not live-verified.
+- Final QA on the 0.1.2 build (HEAD `73584a0`; release exe 17,378,304 B,
+  VERSIONINFO 0.1.2, SHA-256
+  `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`): **ALL
+  PASS, no defects** — final E2E tabs 11/11, recovery 11/11, UI 25/25
+  (`E2E_UI_OK`, no flakes); de-DE discard recheck 9/9 + fr-FR spot-check
+  PASS; startup/Open error real GUI checks 28/28; earlier 49-language and
+  keyboard/a11y QA PASS. Curated owner screenshots (18 PNGs) captured in QA
+  evidence and staged for owner review in local `dist\screenshots-0.1.2\`;
+  tracked `docs/screenshots/` remain 0.1.1 until approved.
+- Startup/Open file errors: startup errors close the launch window on OK,
+  Enter, Escape or native close; in-session Open errors keep the current
+  document. **Real GUI checks PASS 28/28 on the final 0.1.2 build:** single
+  missing path exits cleanly (exit 0) via Enter/Escape/OK click/WM_CLOSE/X
+  (EN); multi-path both orders (`missing valid`, `valid missing`, EN) open the
+  valid tab clean, show one localized single-error dialog, ignore WM_CLOSE
+  while modal, Enter/OK dismiss keeps the doc editable (typed marker, exact
+  snapshot, title `*valid.txt`), Don't Save exits 0 original unchanged; RU
+  quick pass (localized `Не удалось открыть файл`/`ОК`, WM_CLOSE ignored,
+  Escape dismisses, typing works, localized unsaved dialog, exit 0). Honest
+  limit: the native File→Open dialog failure is not automated; the in-session
+  dialog message path is covered by the multi-path batch error over an open
+  document + structured-notice tests, and the message body was verified
+  visually (not as a UIA text node).
+- Local package/readiness: `package.bat` exit 0 (local ZIP 7,120,196 bytes,
+  SHA-256 `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+  local-only);
+  `addon-check.bat` exit 0, Stage A PASS, Stages B/C `[----]` locally.
+- PR assessment (`.agent/reports/0.1.2-pr-assessment.md`): **no RustyFiles code
+  PR is required** for 0.1.2; the host patch is optional; the catalog PR is
+  required to list 0.1.2 only after a public release, and the `uninstall`
+  question needs maintainer coordination first.
 
 The release audits below refer to their stated revisions.
 
@@ -61,6 +135,23 @@ claim partnership with or endorsement by the RustyFiles author.
 
 ## 1. Upstream revision studied
 
+- **Fresh check for 0.1.2 (2026-12-29 evening, 17:54–17:58Z; source/docs/tags
+  verified, Releases API unavailable):** upstream `main` =
+  `bf12bb7934bb2a8b9bd3da8c176888793aa9997a` (2026-12-29T17:16:14Z), workspace
+  `1.3.6-beta.1`; tags `v1.3.6-beta.1` (`97aa18ae...`, release publication
+  unverified) and stable `v1.3.5` (`f64254b4...`); `docs/addons.md` (10,891 B),
+  `docs/addons/look.md` (6,290 B, 83 lines) and `docs/addons/catalogue.md`
+  (6,473 B, 81 lines) are byte-identical to the earlier `34496a8` check;
+  `addons.json` 145,025 B, SHA-256 `3d2464fd...69361e3d`, 34 entries,
+  `rustypad` index 23 unchanged v0.1.1 with `locales.zh-Hans`, no `uninstall`;
+  `rf-i18n` relative-time wording only (49-language set unchanged);
+  `addon_look.rs` unchanged (`language` = resolved code, never `system`);
+  `AddonInfo` fields unchanged; `addons_page.rs` `start_program_with` takes
+  `extra: Vec<impl Into<OsString>>` and still passes `--theme --lang` +
+  `RUSTYFILES_LOOK`; no generic settings/editor API; no upstream old-host
+  uninstall gate. Local host patch was rebased to `bf12bb79` (commit `64d4a40`,
+  apply check + rustfmt OK, full host compile/tests not run). Details in
+  `docs/UPSTREAM_TRACKING.md` and `.agent/reports/0.1.2-pr-assessment.md`.
 - Repository: <https://github.com/gelenmedya/rustyfiles>
 - Branch `main`, commit **`d8a815dac73a374ae00fd76a747cae0e1d870ca8`**
   (2026-12-27 04:08:44 +03:00, "The first letter of a menu row's name marks it
@@ -680,6 +771,19 @@ Settings menu after a local override. rustypad never writes `look.json`.
 
 ## 7. Packaging, CI and catalog
 
+- **0.1.2 local release candidate (2026-12-29; not published):** `package.bat`
+  built `dist\rustypad-0.1.2-x64.zip` locally (7,120,196 bytes, SHA-256
+  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`;
+  `origin: local-build`; exe VERSIONINFO 0.1.2; local-only, never catalog
+  values). `addon-check.bat` exit 0: Stage A PASS; Stages B/C `[----]` locally
+  (no public `release-metadata.json`; catalog still lists 0.1.1). No
+  public release, tag, CI run or catalog entry exists for 0.1.2; the public
+  repo/actions workflows are unchanged since 0.1.1. `prepare-addon-entry.ps1`
+  parses cleanly in PS 5.1/7 and its offline fixtures pass (including the
+  `-LegacyRemovalReviewed` gate for adding `"uninstall": "--uninstall"` to a
+  0.1.2 entry; preserves `locales.zh-Hans`/other fields; byte-identical outputs
+  PS 5.1/7). **Do not add `uninstall` to the live catalog entry before
+  maintainer coordination** on the legacy-host hazard (see top section).
 - Official 0.1.0 package name: `rustypad-0.1.0-x64.zip`; official 0.1.1 package
   (published 2026-12-28): `rustypad-0.1.1-x64.zip` 6,575,782 bytes, SHA-256
   `dafd186393f9adecbc0b312ba9bcbae8004b3adaa0f9879c7b66e12ea10a1c6e`. Local
@@ -926,4 +1030,46 @@ Additional local scripts (do not replace public HTTPS verification):
 - `test-recovery-e2e.bat` (`scripts/test-recovery-e2e.ps1`): automated
   real-process recovery check using Win32 window messages in an isolated
   `%TEMP%\rustypad-recovery-e2e-<guid>` config; not part of `check.bat`/CI;
-  passed 8/8 twice locally (`E2E_RECOVERY_OK`).
+  passed 8/8 twice locally on 2026-12-27/28 for 0.1.1 and **11/11** on
+  2026-12-29 for 0.1.2 (`E2E_RECOVERY_OK`).
+- `test-tabs-e2e.bat` (`scripts/test-tabs-e2e.ps1`, new in 0.1.2): automated
+  real-process tabs check (11/11, `E2E_TABS_OK`) in an isolated temp config.
+- `test-ui-e2e.bat` (`scripts/test-ui-e2e.ps1`, new in 0.1.2): 25 checks in six
+  phases (F10 menus/settings, Select All refocus, find/replace confirm/save,
+  look language de→fr live + font dialog keyboard, recovery manager
+  restore/delete/Alt+D/close, session notice UIA Escape); requires an
+  interactive desktop, not in `check.bat`/CI; **25/25 on the final 0.1.2
+  build (`E2E_UI_OK`, no flakes/retries, all processes stopped)**; earlier
+  25/25 on the `bd37eb3` build (PS 5.1 ×2, `.bat`, PS 7.7.1).
+
+**0.1.2 integration checks (2026-12-29; local, isolated where applicable):**
+
+- Host patch `integration/rustyfiles-editor.patch` rebased to `bf12bb79`
+  (commit `64d4a40`): `git apply --check` clean in a temp clone, rustfmt parse
+  OK; standalone gate logic confirms 0.1.0/0.1.1 skip `uninstall`, 0.1.2 only
+  exact `--uninstall`, none/other argument error. **Full host crate
+  compile/tests NOT run** (network unavailable; blobless clone incomplete).
+- `scripts/test-addon.ps1`, `test-addon-lifecycle.ps1`,
+  `prepare-addon-entry.ps1`: 0 parse errors in PS 5.1 and 7.7.1;
+  `prepare-addon-entry.ps1` offline fixtures pass in both (details in
+  `docs/PROJECT_STATUS.md` and top section).
+- `--uninstall` isolated (`RUSTYPAD_CONFIG_DIR` set) twice: exit 0, no
+  window/process, config unchanged, real HKCU untouched; real registry
+  registration/uninstall not live-verified.
+- Startup/Open file errors: startup errors close the launch window on
+  OK/Enter/Escape/window close; in-session Open errors keep the document.
+  **Final build real GUI checks PASS 28/28** (single missing path
+  Enter/Escape/OK/WM_CLOSE/X EN; multi-path both orders with valid tab open,
+  one localized error, modal WM_CLOSE ignored, dismiss keeps doc editable,
+  Don't Save exits 0 original unchanged; RU quick pass). Honest limit: native
+  File→Open dialog failure not automated (in-session message path covered by
+  multi-path batch error + structured-notice tests; body verified visually,
+  not as a UIA text node).
+- Final QA on the 0.1.2 build (`73584a0`): ALL PASS, no defects — final E2E
+  tabs 11/11, recovery 11/11, UI 25/25 (`E2E_UI_OK`); de-DE discard recheck
+  9/9 + fr-FR spot-check PASS; curated 18 owner screenshots staged in local
+  `dist\screenshots-0.1.2\` (tracked `docs/screenshots/` remain 0.1.1 until
+  owner approval).
+- No real public 0.1.2 release/catalog test exists; public HTTPS 0.1.1
+  install/Open/live look/Remove and a real public 0.1.0 → 0.1.1 update remain
+  unverified from 0.1.1.

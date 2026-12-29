@@ -10,25 +10,36 @@ User data safety is priority #1 for rustypad. Use this skill before touching
 `src/app.rs`, settings persistence, packaging/remove behavior, or when auditing
 data-loss risk.
 
-## Reading (`src/file_io.rs`)
+## Reading (`src/file_io.rs`, `src/encodings.rs`)
 
-- Check metadata first; reject directories and files > 16 MiB
-  (`MAX_FILE_SIZE = 16 * 1024 * 1024`), also apply a hard `take(MAX + 1)` cap.
-- Detect UTF-32/UTF-16 BOMs before binary checks and refuse them with a clear
-  unsupported-encoding error (never silently convert).
-- Strip UTF-8 BOM and remember `TextEncoding::{Utf8, Utf8Bom}`; refuse NUL bytes,
-  invalid UTF-8, and disallowed control characters (allowed: `\t`, `\n`, `\r`,
-  `\x0C`).
+Current 0.1.2 line (local release candidate; latest public release 0.1.1
+reads UTF-8 only with a 16 MB cap):
+
+- Check metadata first; reject directories and files > **32 MiB raw** or
+  **64 MiB decoded** (`encodings.rs`/`file_io.rs`), also apply a hard
+  `take(MAX + 1)` cap. Files over 8 MiB load on a background thread with
+  progress and Cancel; explicit refusal messages for over-limit files.
+- Supported encodings: UTF-8 (with/without BOM), UTF-16 LE/BE (with/without
+  BOM), Windows-1251, Windows-1252, CP866, KOI8-R. Detection is strict.
+  Legacy, ambiguous or BOM-less UTF-16 files open only through an explicit
+  chooser with previews — **never silent conversion**. Binary/NUL/invalid data
+  and disallowed control characters (allowed: `\t`, `\n`, `\r`, `\x0C`) are
+  refused. UTF-32 BOMs are refused as unsupported.
+- Encoding conversion on save is explicit: Save with encoding, Reopen with
+  encoding, Save as UTF-8, conversion confirmation, and an
+  **unrepresentable-character error before disk is touched**. The tab/document
+  remembers its encoding and line ending; recovery snapshots store both.
 - Detect dominant line ending (CRLF wins ties, default CRLF), normalize text to
   `\n` for editing, restore original convention on save.
-- Fingerprint = raw byte length + mtime (when available) + SHA-256 of raw bytes.
+- Fingerprint = raw byte length + mtime (when available) + SHA-256 of raw bytes
+  (for 0.1.2 encoded files the fingerprint stays over the raw disk bytes).
 - On any read error, the file is untouched.
 
 ## Writing (`file_io::write_text_file` is the only allowed save path)
 
-Current implementation (0.1.1, released 2026-12-28 as tag `v0.1.1` =
-`2f5f727` on `main`; base commit `50229b4` plus 0.1.1 review/release commits;
-the 0.1.0 release used temp+rename only):
+Current implementation (0.1.1 released 2026-12-28 as tag `v0.1.1` = `2f5f727`;
+unchanged in the 0.1.2 local candidate except explicit encoding conversion and
+large-file/recovery paths; the 0.1.0 release used temp+rename only):
 
 - **Resolve first (`resolve_target`).** `std::path::absolute(logical)`, then
   canonicalize the parent folder (follows intermediate symbolic links and
@@ -125,8 +136,14 @@ the 0.1.0 release used temp+rename only):
   - orphaned sibling save temp files can remain after a crash before replace
     and may hold the newest bytes; they are kept deliberately on 1175–1177 and
     left in place rather than auto-deleted;
-  - saves are not capped at the 16 MiB read limit (refusing Save could block
-    saving an open document and risk loss);
+  - saves are not capped at the read limit (0.1.2 read limit is 32 MiB raw /
+    64 MiB decoded; refusing Save could block saving an open document and risk
+    loss). Encoding conversion (Save as UTF-8 / explicit encoding) goes through
+    the same `write_text_file` path; unrepresentable characters are reported
+    before any disk write;
+  - large-document modified mode (>16 MiB) tracks edits without a full second
+    copy; undo back to the original content still reports modified;
+  - Reopen, conflict reload and Replace All on large documents are synchronous;
   - external changes are detected on save (not live-watched).
 
 ## Local recovery (`src/recovery.rs`, `src/app.rs`, `src/i18n.rs`)
@@ -134,9 +151,14 @@ the 0.1.0 release used temp+rename only):
 - Folder: `%LOCALAPPDATA%\rustypad\recovery` (or `<RUSTYPAD_CONFIG_DIR>\
   recovery`); never inside add-on folder. Snapshots are the only place document
   text is persisted besides explicit document saves. Never log/print document
-  text; never store it in settings or error messages. Snapshot files are JSON.
+  text; never store it in settings, `recent.json` (paths only),
+  `session-<pid>-<stamp>.json` (metadata only: paths/cursor/anchor/scroll — no
+  text), or error messages. Snapshot files are JSON, one per modified tab in
+  0.1.2.
 - Record schema v1 (unchanged): `version` (1), `pid`, `stamp`, `saved_at_ms`,
   `original_path` (optional), `encoding`, `line_ending`, normalized `text`.
+  Writes over 2 MiB run on a background thread (0.1.2); failures are still
+  surfaced through the same status/inline paths.
 - File identity: canonical name `recovery-<pid>-<stamp>.json` (plain decimal
   digits, no leading zeros). `read_record` accepts a file only when the name
   parses canonically and the JSON has `version == 1` with matching `pid` and
@@ -184,6 +206,14 @@ the 0.1.0 release used temp+rename only):
   error keeps the dialog open with inline `RecoveryDiscardFailed`. Not Now /
   Escape keeps the snapshot. Only one dead snapshot is offered per start;
   siblings stay for later starts.
+- Recovery snapshots manager (0.1.2): **File → Recovery Snapshots…** lists
+  dead and live snapshots (live badge; this process's own snapshots excluded),
+  Restore opens a snapshot in a new tab via the same handoff, Delete removes
+  only the single identity-checked record after a localized confirmation
+  (Cancel primary; Enter/Escape cancel; danger Delete button). Refresh; no
+  bulk deletion, no automatic expiry/deletion; listing reads snapshot files
+  synchronously (can stall on very large counts). Never reintroduce
+  folder-wide deletion.
 - Startup: `cleanup_stale_temps` / `cleanup_stale_temps_in(dir, own_pid, alive)`
   runs before `find_recoverable` and returns `TempCleanupReport { promoted,
   removed, failed }`. Only canonical `recovery-<pid>-<stamp>.json.tmp` of dead
@@ -214,12 +244,15 @@ the 0.1.0 release used temp+rename only):
 - Honest limits (do not overclaim): up to ~900 ms of typing after a pause or
   ~2 s during continuous typing can be lost on forced termination; timer
   snapshots are not `sync_all` (power-loss durability weaker than document
-  save; forced process termination is safe); full-document JSON serialise+write
-  synchronously on the UI thread every ≤2 s can jank on large 16 MiB documents
-  (not benchmarked); partial dead-owner temps are preserved indefinitely;
-  persistent delete failure can leave a duplicate/stale snapshot (warning
-  shown; data preserved); handoff write failure blocks restore until fixed
-  (source kept); startup cleanup warning lasts until next start.
+  save; forced process termination is safe); timer snapshots >2 MiB use a
+  background write in 0.1.2 (pre-prompt flush and handoff stay synchronous);
+  partial dead-owner temps are preserved indefinitely; persistent delete
+  failure can leave a duplicate/stale snapshot (warning shown; data
+  preserved); handoff write failure blocks restore until fixed (source kept);
+  startup cleanup warning lasts until next start; manager lists snapshots
+  synchronously (no bulk/auto delete); session restore is metadata-only
+  (clean path tabs only, dead owners only, 32 MiB budget; unsaved text is
+  never restored from a session file).
 
 ## Tests and review requirements
 
@@ -236,39 +269,60 @@ the 0.1.0 release used temp+rename only):
   identical metadata), deleted symlink, read-only target behind a link,
   dangling-link policy, symlink loop (read + save), `ReplaceFileW` error
   mapping + kept temp + `display_path` verbatim-prefix stripping, recovery
-  roundtrip/identity/corruption/handoff/stale-temp/multi-instance
-  (`tests/file_io.rs` 35 test functions, 24 executed locally; `tests/recovery.rs`
-  16 integration tests with real child processes; unit tests in
-  `src/file_io.rs`, `src/recovery.rs` and `src/i18n.rs`). **11 file-symlink
-  test bodies skip on a non-admin machine without Developer Mode** (Windows
-  error 1314; explicit `SKIP`; they fail instead of skipping when
-  `CI`/`GITHUB_ACTIONS` is set) — never report them as verified locally. Full
-  `check.bat` passed on 2026-12-28: `cargo test --locked` reports **138 passed**
-  = 81 unit + 35 `file_io` + 16 `recovery` + 6 `startup`; `--nocapture` prints
-  11 `SKIP ... Windows error 1314` lines, so **127 tests actually executed**
-  locally = 81 unit + 24 `file_io` + 16 `recovery` + 6 `startup`; the 11
-  file-symlink bodies are not verified locally. The helper fails closed under
-  `CI`/`GITHUB_ACTIONS`; the public CI run `52206337057` and release workflow
-  run `52209788540` both passed `cargo test --locked` (release `v0.1.1`, ZIP
-  6,575,782 bytes, SHA-256 `dafd1863...0a1c6e`), so they did not skip in CI
-  (inferred from the passing jobs; raw CI logs require GitHub sign-in).
-  Independent review: round 1 on base `50229b4` **APPROVE WITH FIXES** (no
-  BLOCKER/HIGH), round 2 on the full candidate **APPROVE WITH FIXES** (no
-  BLOCKER/HIGH; documentation/wording findings plus optional LOW fingerprint
-  hardening); all findings addressed and final delta re-review confirmed before
-  the local commit. Local package `dist\rustypad-0.1.1-x64.zip` (re-ran
-  2026-12-28: 6,579,126 bytes, SHA-256
-  `76497f26dade5fc8dc16ef65d4d40072d41dbe1ccc04dc827a296302b502c301`,
-  `origin: local-build`) is local-only, never catalog values; the earlier
-  6,579,007-byte `07595d81...f7f9967` local build is historical. Catalog PR
-  #7111 was merged 2026-12-28T15:08:44Z (merge commit `9af80104`) and the
-  catalog now lists 0.1.1 (experimental; 29 entries at 2026-12-29 `main`
-  `fecd741a`, `rustypad` index 23, last `rustytree`).
+  roundtrip/identity/corruption/handoff/stale-temp/multi-instance/listing
+  (unit tests in `src/file_io.rs`, `src/encodings.rs`, `src/recovery.rs`,
+  `src/session.rs`; integration suites `tests/encodings.rs` 17, `tests/file_io.rs`
+  41, `tests/recovery.rs` 16 with real child processes, `tests/session.rs` 7,
+  `tests/language.rs` 10, `tests/recent.rs` 10, `tests/settings.rs` 8,
+  `tests/startup.rs` 11, `tests/theme_contrast.rs` 5). **11 file-symlink test
+  bodies skip on a non-admin machine without Developer Mode** (Windows error
+  1314; explicit `SKIP`; they fail instead of skipping when
+  `CI`/`GITHUB_ACTIONS` is set) — never report them as verified locally.
+  Current 0.1.2 local suite (2026-12-29): full `check.bat` exit 0; `cargo test
+  --locked -- --nocapture` reports **480 passed** = 355 lib + 17 `encodings` +
+  41 `file_io` + 10 `language` + 10 `recent` + 16 `recovery` + 7 `session` + 8
+  `settings` + 11 `startup` + 5 `theme_contrast`; 11 `SKIP ... Windows error
+  1314` lines => **469 tests actually executed** locally. **Public CI has not
+  run for 0.1.2**, so those 11 are not verified for 0.1.2 anywhere yet; for
+  0.1.1 the public CI (run `52206337057`) and release workflow (run
+  `52209788540`, release `v0.1.1`, ZIP 6,575,782 B, SHA-256
+  `dafd1863...0a1c6e`) passed `cargo test --locked` and the helper fails closed
+  under `CI`/`GITHUB_ACTIONS`, so they ran there (inferred; raw CI logs require
+  GitHub sign-in). Review history: 0.1.1 rounds 1/2 **APPROVE WITH FIXES** (no
+  BLOCKER/HIGH; findings addressed, final delta re-review confirmed before
+  local commit); 0.1.2 M8a REQUEST CHANGES fixed `d85a923`, QA HIGH Space
+  `WM_CHAR` leak fixed `96d5b86` (QA re-verified), M8 final APPROVE WITH FIXES
+  fixed `2032621`/`73584a0` (no final delta re-review claimed). **Final QA on
+  the 0.1.2 build (HEAD `73584a0`; release exe 17,378,304 B, VERSIONINFO 0.1.2,
+  SHA-256
+  `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`): ALL
+  PASS, no defects** — final E2E tabs 11/11, recovery 11/11, UI 25/25
+  (`E2E_UI_OK`); de-DE discard 9/9; startup/Open error real GUI checks 28/28
+  (multi-path batch error keeps doc editable and exact snapshot; Don't Save
+  exits 0 original unchanged; RU quick pass); 18 curated owner screenshots
+  staged in local `dist\screenshots-0.1.2\` (tracked `docs/screenshots/`
+  remain 0.1.1 until approved). Local package
+  `dist\rustypad-0.1.2-x64.zip` (2026-12-29: 7,120,196 bytes, SHA-256
+  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+  `origin: local-build`) is local-only, never catalog values (local values
+  updated after ZIP rebuild); 0.1.1 local package was 6,579,126 bytes SHA-256
+  `76497f26...02b502c301` (historical).
+  Catalog still lists 0.1.1 (PR #7111 merged 2026-12-28T15:08:44Z, merge
+  `9af80104`; fresh 2026-12-29 `main` `bf12bb79` has 34 entries, `rustypad`
+  index 23 unchanged 0.1.1 with `locales.zh-Hans`, no `uninstall`). **Do not
+  add `uninstall` to the live catalog entry before maintainer coordination**
+  (unpatched hosts run the live catalog's `uninstall` against installed
+  0.1.0/0.1.1). Real registry registration/removal is NOT live-verified
+  (isolated `--uninstall` twice exited 0 with real HKCU untouched; unit tests
+  use KTX rollback under a synthetic root).
 - `test-recovery-e2e.bat` (`scripts/test-recovery-e2e.ps1`) is the automated
   real-process check (Win32 window messages, isolated temp config,
-  `E2E_RECOVERY_OK`) — requires an interactive desktop, not in `check.bat`/CI,
-  not a substitute for manual GUI review. Manual steps live in the owner's
-  local, Git-ignored `docs/MANUAL_TESTING.md` §6.
+  `E2E_RECOVERY_OK`; **11/11 in 0.1.2**, 8/8 in 0.1.1) — requires an
+  interactive desktop, not in `check.bat`/CI, not a substitute for manual GUI
+  review. Manual steps live in the owner's local, Git-ignored
+  `docs/MANUAL_TESTING.md` (§12 for 0.1.2: session restore, recovery manager,
+  encodings, large files, tabs, languages, startup errors, `.txt`
+  registration).
 - Data-safety changes require the full relevant checks and **mandatory
   independent `reviewer`** before handoff; BLOCKER/HIGH findings block.
 - Report honestly what was automated-tested vs simulated vs manually verified
