@@ -1242,36 +1242,18 @@ impl Editor {
             .font_family(field_family.clone())
             .text_size(field_size);
 
-        let row1 = div()
-            .h(px(FIND_ROW1_HEIGHT * s))
-            .w_full()
-            .px(px(12.0 * s))
+        // Options and navigation stay in one group. When the row cannot hold
+        // the query, counter and every control on a single line (long
+        // localized labels at 125% in a narrow window), the group wraps below
+        // the query as a unit and wraps internally only if it is still too
+        // wide for the row.
+        let find_options = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_end()
             .gap(px(6.0 * s))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(120.0 * s))
-                    .max_w(px(320.0 * s))
-                    .child(query_input),
-            )
-            .child(
-                // The counter is a Status node while it has text. GPUI 0.3.0
-                // has no aria_live, so changes are not live-announced.
-                div()
-                    .id("find-counter")
-                    .flex_shrink_0()
-                    .min_w(px(86.0 * s))
-                    .text_size(px(11.5 * s))
-                    .text_color(p.text_secondary)
-                    .whitespace_nowrap()
-                    .when(!counter_text.is_empty(), |style| {
-                        style.role(Role::Status).aria_label(counter_text.clone())
-                    })
-                    .child(counter_text),
-            )
+            .min_w_0()
             .child(find_toggle_button(
                 "find-toggle-case",
                 i18n::text(l, Key::FindMatchCase),
@@ -1358,6 +1340,40 @@ impl Editor {
                 },
             ));
 
+        let row1 = div()
+            .min_h(px(FIND_ROW1_HEIGHT * s))
+            .w_full()
+            .px(px(12.0 * s))
+            .py(px(4.0 * s))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(px(6.0 * s))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.0 * s))
+                    .max_w(px(320.0 * s))
+                    .child(query_input),
+            )
+            .child(
+                // The counter is a Status node while it has text. GPUI 0.3.0
+                // has no aria_live, so changes are not live-announced.
+                div()
+                    .id("find-counter")
+                    .flex_shrink_0()
+                    .min_w(px(86.0 * s))
+                    .text_size(px(11.5 * s))
+                    .text_color(p.text_secondary)
+                    .whitespace_nowrap()
+                    .when(!counter_text.is_empty(), |style| {
+                        style.role(Role::Status).aria_label(counter_text.clone())
+                    })
+                    .child(counter_text),
+            )
+            .child(find_options);
+
         let mut panel = div()
             .id("find-panel")
             .key_context(FIND_CONTEXT)
@@ -1413,21 +1429,13 @@ impl Editor {
                 .text_color(p.text)
                 .font_family(field_family)
                 .text_size(field_size);
-            let row2 = div()
-                .h(px(FIND_ROW2_HEIGHT * s))
-                .w_full()
-                .px(px(12.0 * s))
+            let replace_actions = div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_end()
                 .gap(px(6.0 * s))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(120.0 * s))
-                        .max_w(px(320.0 * s))
-                        .child(replacement_input),
-                )
+                .min_w_0()
                 .child(find_small_button(
                     "find-replace",
                     i18n::text(l, Key::FindReplace),
@@ -1458,6 +1466,24 @@ impl Editor {
                         this.open_replace_all_dialog(window, cx);
                     },
                 ));
+            let row2 = div()
+                .min_h(px(FIND_ROW2_HEIGHT * s))
+                .w_full()
+                .px(px(12.0 * s))
+                .py(px(2.0 * s))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(6.0 * s))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(120.0 * s))
+                        .max_w(px(320.0 * s))
+                        .child(replacement_input),
+                )
+                .child(replace_actions);
             panel = panel.child(row2);
         }
 
@@ -3854,17 +3880,18 @@ fn find_toggle_button(
         } else {
             Toggled::False
         })
-        .h(px(28.0 * s))
+        .min_h(px(28.0 * s))
         .px(px(6.0 * s))
+        .py(px(3.0 * s))
         .rounded(px(5.0 * s))
         .border_1()
         .border_color(if ring { p.accent } else { p.card_bg() })
         .flex()
         .items_center()
         .gap(px(6.0 * s))
-        .flex_shrink_0()
+        .flex_shrink(1.0)
+        .min_w_0()
         .cursor_pointer()
-        .whitespace_nowrap()
         .hover(move |style| style.bg(p.hover))
         .active(move |style| style.bg(p.pressed))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -3893,6 +3920,7 @@ fn find_toggle_button(
         )
         .child(
             div()
+                .min_w_0()
                 .text_size(px(12.0 * s))
                 .text_color(p.text)
                 .child(label),
@@ -3991,18 +4019,20 @@ fn find_small_button(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .h(px(28.0 * s))
+        .min_h(px(28.0 * s))
         .px(px(10.0 * s))
+        .py(px(3.0 * s))
         .rounded(px(5.0 * s))
         .border_1()
         .border_color(if ring { p.accent } else { p.border })
         .flex()
         .items_center()
         .justify_center()
-        .flex_shrink_0()
-        .whitespace_nowrap()
+        .flex_shrink(1.0)
+        .min_w_0()
         .text_size(px(12.0 * s))
         .font_weight(FontWeight::MEDIUM)
+        .text_align(TextAlign::Center)
         .child(label);
     if enabled {
         button = button
