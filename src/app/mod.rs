@@ -11,12 +11,14 @@ use gpui_component::input::{Copy, Cut, InputEvent, Paste, Redo, SelectAll, Texta
 use gpui_platform::application;
 
 use crate::assets::Assets;
+#[cfg(windows)]
+use crate::cli::is_uninstall_invocation;
 use crate::cli::{StartupOptions, parse_startup_args};
 use crate::document::Document;
 use crate::file_dialog;
 use crate::file_io::{
-    ConflictKind, ReadFileError, SaveError, SaveExpectation, normalize_newlines, read_text_file,
-    same_file_path, write_text_file,
+    ConflictKind, LoadedFile, ReadFileError, SaveError, SaveExpectation, normalize_newlines,
+    read_text_file, same_file_path, write_text_file,
 };
 use crate::i18n::{self, Key, Language};
 use crate::look::{self, LookColor, LookEvent, LookWatcher};
@@ -24,6 +26,7 @@ use crate::materials::{Materials, PollOutcome, hwnd_of};
 use crate::recovery::{self, RecoveryRecord};
 use crate::settings::{AppearanceMode, Settings, ThemeSetting};
 use crate::theme::{self, Fonts, Palette, ResolvedAppearance};
+use crate::workspace::{self, OpenDecision};
 
 mod render;
 
@@ -50,6 +53,9 @@ actions!(
         OpenDocument,
         SaveDocument,
         SaveDocumentAs,
+        NextTab,
+        PreviousTab,
+        CloseTab,
         Quit,
         DialogConfirm,
         DialogCancel,
@@ -64,6 +70,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-o", OpenDocument, None),
         KeyBinding::new("ctrl-s", SaveDocument, None),
         KeyBinding::new("ctrl-shift-s", SaveDocumentAs, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("escape", DismissMenu, Some(ROOT_CONTEXT)),
         KeyBinding::new("enter", DialogConfirm, Some(DIALOG_CONTEXT)),
         KeyBinding::new("escape", DialogCancel, Some(DIALOG_CONTEXT)),
@@ -72,6 +81,12 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-z", Redo, Some("Input")),
     ]
 }
+
+/// Stable identity of a document tab. Tabs keep their identity while other
+/// tabs are opened or closed, so timers, subscriptions and close plans never
+/// refer to a raw index that can shift.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct TabId(u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuKind {
@@ -141,19 +156,32 @@ enum MenuRow {
     Section(&'static str),
 }
 
+/// One pending unsaved-changes prompt in a close sequence.
+///
+/// `tab` is the tab currently being asked about. `remaining` lists the other
+/// modified tabs (in strip order) that were part of the same close request and
+/// still need to be resolved. `close_window` distinguishes closing the whole
+/// window from closing a single tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CloseStep {
+    tab: TabId,
+    remaining: Vec<TabId>,
+    close_window: bool,
+}
+
+/// Work to continue after a save (or reload) succeeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingAction {
-    New,
-    OpenPath(PathBuf),
-    CloseWindow,
+    CloseStep(CloseStep),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Dialog {
     Unsaved {
-        action: PendingAction,
+        step: CloseStep,
     },
     Conflict {
+        tab: TabId,
         path: PathBuf,
         kind: ConflictKind,
         continuation: Option<PendingAction>,
@@ -187,9 +215,8 @@ enum RecoveryDialogError {
     DiscardFailed,
 }
 
-/// Session state for local recovery snapshots.
+/// Per-tab session state for local recovery snapshots.
 struct RecoveryState {
-    dir: Option<PathBuf>,
     session_stamp: u64,
     session_path: Option<PathBuf>,
     pending_source: Option<RecoveryRecord>,
@@ -199,14 +226,11 @@ struct RecoveryState {
     max_armed: bool,
     write_failed: bool,
     cleanup_failed: bool,
-    stale_cleanup_failed: bool,
-    offered_error: Option<RecoveryDialogError>,
 }
 
 impl RecoveryState {
-    fn new(dir: Option<PathBuf>, stale_cleanup_failed: bool) -> Self {
+    fn new() -> Self {
         Self {
-            dir,
             session_stamp: recovery::new_session_stamp(),
             session_path: None,
             pending_source: None,
@@ -216,10 +240,22 @@ impl RecoveryState {
             max_armed: false,
             write_failed: false,
             cleanup_failed: false,
-            stale_cleanup_failed,
-            offered_error: None,
         }
     }
+}
+
+/// One open document tab. The editor entity stays alive (and preserves its
+/// cursor, selection, scroll position and undo history) while the tab is
+/// inactive; only the active tab is rendered.
+struct Tab {
+    id: TabId,
+    editor: Entity<TextareaState>,
+    document: Document,
+    modified: bool,
+    recovery: RecoveryState,
+    /// Keeps the per-tab editor subscriptions alive while the tab exists;
+    /// dropping the tab drops them and releases the editor entity.
+    _subscriptions: Vec<Subscription>,
 }
 
 /// Startup data passed from [`run`] into the window view.
@@ -238,9 +274,10 @@ struct StartupState {
 
 /// The main editor view.
 pub struct Editor {
-    editor: Entity<TextareaState>,
-    document: Document,
-    modified: bool,
+    tabs: Vec<Tab>,
+    active: TabId,
+    next_tab_id: u64,
+    tab_scroll_start: usize,
     dialog: Option<Dialog>,
     open_menu: Option<MenuKind>,
     picker_busy: bool,
@@ -253,21 +290,80 @@ pub struct Editor {
     materials: Materials,
     glass_poll_generation: Option<u32>,
     look: LookWatcher,
-    recovery: RecoveryState,
+    recovery_dir: Option<PathBuf>,
+    recovery_stale_cleanup_failed: bool,
+    /// Snapshot files whose removal failed when their tab was closed. They are
+    /// kept here so cleanup stays retried after the tab itself is gone.
+    orphan_snapshot_paths: Vec<PathBuf>,
+    /// Handoff source snapshots whose checked removal failed when their tab
+    /// was closed. They are kept here so cleanup stays retried after the tab
+    /// itself is gone.
+    orphan_sources: Vec<RecoveryRecord>,
+    recovery_offered_error: Option<RecoveryDialogError>,
     root_focus: FocusHandle,
     dialog_focus: FocusHandle,
     last_window_title: String,
     subscriptions: Vec<Subscription>,
 }
 
+/// Localized in-app document name: the file name, or the localized "Untitled"
+/// label when the document has not been saved to a path yet. `untitled_ordinal`
+/// is added only when several untitled tabs exist so each can be told apart.
+fn tab_title(language: Language, path: Option<&Path>, untitled_ordinal: Option<usize>) -> String {
+    match path.and_then(Path::file_name) {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => {
+            let base = i18n::text(language, Key::Untitled);
+            match untitled_ordinal {
+                Some(ordinal) => format!("{base} {ordinal}"),
+                None => base.to_string(),
+            }
+        }
+    }
+}
+
+/// 1-based ordinal of the untitled tab at `index` among all untitled tabs
+/// (those with `path == None`) in strip order, or `None` when the strip has at
+/// most one untitled tab or the tab at `index` has a path.
+fn untitled_ordinal(paths: &[Option<&Path>], index: usize) -> Option<usize> {
+    let total = paths.iter().filter(|path| path.is_none()).count();
+    if total <= 1 || !paths.get(index).is_some_and(|path| path.is_none()) {
+        return None;
+    }
+    Some(
+        paths
+            .iter()
+            .take(index + 1)
+            .filter(|path| path.is_none())
+            .count(),
+    )
+}
+
+/// File label used to prefix an open error in a multi-file failure summary.
+fn error_file_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// Builds the localized message for one or more failed opens. A single error
+/// keeps its full localized explanation; several errors are prefixed with the
+/// file name so each failure can be told apart. File contents never appear.
+fn open_error_message(language: Language, errors: &[(String, ReadFileError)]) -> String {
+    match errors {
+        [] => String::new(),
+        [(_, error)] => i18n::read_error_message(language, error),
+        _ => errors
+            .iter()
+            .map(|(name, error)| format!("{name}: {}", i18n::read_error_message(language, error)))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    }
+}
+
 impl Editor {
     fn new(window: &mut Window, cx: &mut Context<Self>, state: StartupState) -> Self {
-        let wrap = state.settings.word_wrap;
-        let editor = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .soft_wrap(wrap)
-                .indent_with_tab(true)
-        });
         let hwnd = hwnd_of(window);
         let mut materials = Materials::new(hwnd);
         let initial_glass = materials.sync(
@@ -279,9 +375,10 @@ impl Editor {
         );
 
         let mut this = Self {
-            editor: editor.clone(),
-            document: Document::untitled(),
-            modified: false,
+            tabs: Vec::new(),
+            active: TabId(0),
+            next_tab_id: 0,
+            tab_scroll_start: 0,
             dialog: None,
             open_menu: None,
             picker_busy: false,
@@ -294,41 +391,16 @@ impl Editor {
             materials,
             glass_poll_generation: None,
             look: state.watcher,
-            recovery: RecoveryState::new(state.recovery_dir, state.recovery_cleanup_failed),
+            recovery_dir: state.recovery_dir,
+            recovery_stale_cleanup_failed: state.recovery_cleanup_failed,
+            orphan_snapshot_paths: Vec::new(),
+            orphan_sources: Vec::new(),
+            recovery_offered_error: None,
             root_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
             last_window_title: String::new(),
             subscriptions: Vec::new(),
         };
-
-        // Text changes update the modified marker, native window title and the
-        // local recovery snapshot.
-        this.subscriptions.push(cx.subscribe_in(
-            &editor,
-            window,
-            |this, state, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    let text = state.read(cx).value().to_string();
-                    this.modified = this.document.is_modified(&text);
-                    this.sync_window_title(window);
-                    if this.modified {
-                        this.schedule_recovery(cx);
-                    } else {
-                        this.clear_recovery_sync();
-                    }
-                    cx.notify();
-                }
-                InputEvent::Focus | InputEvent::Blur => cx.notify(),
-                InputEvent::PressEnter { .. } => {}
-            },
-        ));
-
-        // Cursor and selection movements re-render the status bar position.
-        this.subscriptions
-            .push(cx.observe_in(&editor, window, |this, _, window, cx| {
-                this.sync_window_title(window);
-                cx.notify();
-            }));
 
         // Follow Windows' light/dark setting where the resolved theme depends
         // on it (standalone System, local System, or a look file without a
@@ -337,14 +409,22 @@ impl Editor {
             .push(cx.observe_window_appearance(window, |this, window, cx| {
                 this.recompute_appearance(window, cx);
             }));
+        // Resizing the window (or moving it to a display with a different
+        // scale) changes the tab strip width; keep the active tab visible.
+        this.subscriptions
+            .push(cx.observe_window_bounds(window, |this, window, cx| {
+                this.ensure_active_tab_visible(window);
+                cx.notify();
+            }));
 
-        let startup_path = this.startup.path.clone();
-        if let Some(path) = startup_path {
-            if let Err(error) = this.try_load_path(&path, window, cx) {
-                let title = i18n::text(this.language, Key::ErrorOpenTitle).to_string();
-                let message = i18n::read_error_message(this.language, &error);
-                this.open_dialog(Dialog::StartupOpenError { title, message }, window, cx);
-            }
+        // The window always owns at least one tab while it exists; startup
+        // opens reuse this pristine untitled tab.
+        let initial = this.create_tab(window, cx);
+        this.active = initial;
+
+        let startup_paths = this.startup.paths.clone();
+        if !startup_paths.is_empty() {
+            this.open_paths(&startup_paths, true, window, cx);
         } else if let Some(record) = state.recoverable {
             this.open_dialog(Dialog::Recovered { record }, window, cx);
         } else {
@@ -418,6 +498,7 @@ impl Editor {
         let palette = self.palette();
         theme::apply_component_theme(cx, &palette, &self.fonts);
         self.sync_window_title(window);
+        self.ensure_active_tab_visible(window);
         cx.notify();
     }
 
@@ -509,49 +590,376 @@ impl Editor {
         cx.notify();
     }
 
-    // ------------------------------------------------------------ recovery
+    // ------------------------------------------------------------ tab helpers
 
-    fn cancel_recovery_timers(&mut self) {
-        self.recovery.trailing_seq = self.recovery.trailing_seq.wrapping_add(1);
-        self.recovery.max_seq = self.recovery.max_seq.wrapping_add(1);
-        self.recovery.max_armed = false;
+    fn active_tab_index(&self) -> usize {
+        self.tabs
+            .iter()
+            .position(|tab| tab.id == self.active)
+            .unwrap_or(0)
     }
 
-    /// Marks the recovery snapshot dirty and (re)arms the 900 ms trailing
-    /// debounce plus a single 2 s maximum-interval watchdog while typing
-    /// continues without a pause.
-    fn schedule_recovery(&mut self, cx: &mut Context<Self>) {
-        if self.recovery.dir.is_none() {
+    fn tab_index(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    fn active_tab(&self) -> Option<&Tab> {
+        let id = self.active;
+        self.tab(id)
+    }
+
+    fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        let id = self.active;
+        self.tab_mut(id)
+    }
+
+    fn tab_id_at(&self, index: usize) -> Option<TabId> {
+        self.tabs.get(index).map(|tab| tab.id)
+    }
+
+    fn tab_display_name(&self, tab: &Tab) -> String {
+        let paths: Vec<Option<&Path>> = self
+            .tabs
+            .iter()
+            .map(|candidate| candidate.document.path.as_deref())
+            .collect();
+        let ordinal = self
+            .tabs
+            .iter()
+            .position(|candidate| candidate.id == tab.id)
+            .and_then(|index| untitled_ordinal(&paths, index));
+        tab_title(self.language, tab.document.path.as_deref(), ordinal)
+    }
+
+    fn active_display_name(&self) -> String {
+        self.active_tab().map_or_else(
+            || tab_title(self.language, None, None),
+            |tab| self.tab_display_name(tab),
+        )
+    }
+
+    /// Whether the active tab is an untouched untitled document that a new
+    /// open request (or recovered document) may reuse without losing anything.
+    fn active_is_pristine(&self, cx: &App) -> bool {
+        let Some(tab) = self.active_tab() else {
+            return false;
+        };
+        let text_empty = tab.editor.read(cx).value().is_empty();
+        let has_recovery = tab.recovery.session_path.is_some()
+            || tab.recovery.pending_source.is_some()
+            || tab.recovery.dirty;
+        workspace::is_pristine_untitled(
+            tab.document.path.is_some(),
+            tab.document.disk.is_some(),
+            text_empty,
+            tab.modified,
+            has_recovery,
+        )
+    }
+
+    fn tab_text(&self, tab_id: TabId, cx: &App) -> String {
+        self.tab(tab_id)
+            .map_or_else(String::new, |tab| tab.editor.read(cx).value().to_string())
+    }
+
+    fn set_tab_text(
+        &mut self,
+        tab_id: TabId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.tab(tab_id).map(|tab| tab.editor.clone()) else {
+            return;
+        };
+        editor.update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    /// Creates a pristine untitled tab, appends it to the strip and wires its
+    /// per-tab subscriptions. It does not change the active tab.
+    fn create_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> TabId {
+        let id = TabId(self.next_tab_id);
+        self.next_tab_id = self.next_tab_id.wrapping_add(1);
+        let wrap = self.settings.word_wrap;
+        let editor = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(wrap)
+                .indent_with_tab(true)
+        });
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(
+            &editor,
+            window,
+            move |this, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.on_tab_change(id, state, window, cx),
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
+            },
+        ));
+        // Cursor and selection movements re-render the status bar position and
+        // update the title when this tab is active.
+        subscriptions.push(cx.observe_in(&editor, window, move |this, _, window, cx| {
+            if this.active == id {
+                this.sync_window_title(window);
+            }
+            cx.notify();
+        }));
+        self.tabs.push(Tab {
+            id,
+            editor,
+            document: Document::untitled(),
+            modified: false,
+            recovery: RecoveryState::new(),
+            _subscriptions: subscriptions,
+        });
+        id
+    }
+
+    fn on_tab_change(
+        &mut self,
+        tab_id: TabId,
+        state: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = state.read(cx).value().to_string();
+        let is_active = self.active == tab_id;
+        let modified = if is_active {
+            match self.active_tab_mut() {
+                Some(tab) => {
+                    tab.modified = tab.document.is_modified(&text);
+                    tab.modified
+                }
+                None => return,
+            }
+        } else {
+            match self.tab_mut(tab_id) {
+                Some(tab) => {
+                    tab.modified = tab.document.is_modified(&text);
+                    tab.modified
+                }
+                None => return,
+            }
+        };
+        if is_active {
+            self.sync_window_title(window);
+        }
+        if modified {
+            self.schedule_recovery(tab_id, cx);
+        } else {
+            self.clear_recovery_sync(tab_id);
+        }
+        cx.notify();
+    }
+
+    fn activate_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab(tab_id).is_none() {
             return;
         }
-        self.recovery.dirty = true;
-        self.recovery.trailing_seq = self.recovery.trailing_seq.wrapping_add(1);
-        let trailing_seq = self.recovery.trailing_seq;
+        self.active = tab_id;
+        self.open_menu = None;
+        self.ensure_active_tab_visible(window);
+        self.sync_window_title(window);
+        self.refocus_editor(window, cx);
+        cx.notify();
+    }
+
+    fn tab_clicked(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() || self.tab(tab_id).is_none() {
+            return;
+        }
+        if self.active == tab_id {
+            self.refocus_editor(window, cx);
+            cx.notify();
+        } else {
+            self.activate_tab(tab_id, window, cx);
+        }
+    }
+
+    fn cycle_active_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let current = self.active_tab_index();
+        let next = workspace::cycle_tab(current, self.tabs.len(), forward);
+        if let Some(id) = self.tab_id_at(next) {
+            self.activate_tab(id, window, cx);
+        }
+    }
+
+    /// Ctrl+N / File -> New: adds a pristine untitled tab unless the active
+    /// tab is already one. Never prompts and never discards text.
+    fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        self.open_menu = None;
+        if self.active_is_pristine(cx) {
+            self.refocus_editor(window, cx);
+            cx.notify();
+            return;
+        }
+        let id = self.create_tab(window, cx);
+        self.activate_tab(id, window, cx);
+    }
+
+    fn install_loaded_document(
+        &mut self,
+        absolute: PathBuf,
+        loaded: LoadedFile,
+        reuse_pristine: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let document = Document::from_loaded(absolute, loaded);
+        let text = document.saved_text.clone();
+        let target = if reuse_pristine {
+            let id = self.active;
+            self.clear_recovery_sync(id);
+            id
+        } else {
+            self.create_tab(window, cx)
+        };
+        if let Some(tab) = self.tab_mut(target) {
+            tab.document = document;
+            tab.modified = false;
+        }
+        self.set_tab_text(target, &text, window, cx);
+        if reuse_pristine {
+            self.ensure_active_tab_visible(window);
+            self.sync_window_title(window);
+            self.refocus_editor(window, cx);
+            cx.notify();
+        } else {
+            self.activate_tab(target, window, cx);
+        }
+    }
+
+    /// Opens each path in order. Files already open simply activate their tab.
+    /// A failed path never closes or clears other tabs; failures are collected
+    /// and shown once. At startup, if nothing could be opened, the error dialog
+    /// closes the window when dismissed (preserving the 0.1.1 startup rule).
+    fn open_paths(
+        &mut self,
+        paths: &[PathBuf],
+        startup: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut errors: Vec<(String, ReadFileError)> = Vec::new();
+        let mut opened_any = false;
+        for path in paths {
+            let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            let existing_index = self.tabs.iter().position(|tab| {
+                tab.document
+                    .path
+                    .as_deref()
+                    .is_some_and(|open| same_file_path(open, &absolute))
+            });
+            let reuse_pristine = match workspace::decide_open(
+                existing_index,
+                Some(self.active_tab_index()),
+                self.active_is_pristine(cx),
+            ) {
+                OpenDecision::ActivateExisting(index) => {
+                    // Already open: activate that tab without reloading.
+                    if let Some(id) = self.tab_id_at(index) {
+                        opened_any = true;
+                        self.activate_tab(id, window, cx);
+                    }
+                    continue;
+                }
+                OpenDecision::ReusePristine(_) => true,
+                OpenDecision::NewTab => false,
+            };
+            match read_text_file(&absolute) {
+                Ok(loaded) => {
+                    opened_any = true;
+                    self.install_loaded_document(absolute, loaded, reuse_pristine, window, cx);
+                }
+                Err(error) => errors.push((error_file_label(&absolute), error)),
+            }
+        }
+
+        if errors.is_empty() {
+            self.refocus_editor(window, cx);
+            cx.notify();
+            return;
+        }
+
+        let title = i18n::text(self.language, Key::ErrorOpenTitle).to_string();
+        let message = open_error_message(self.language, &errors);
+        if startup && !opened_any {
+            self.open_dialog(Dialog::StartupOpenError { title, message }, window, cx);
+        } else {
+            self.open_dialog(Dialog::Message { title, message }, window, cx);
+        }
+    }
+
+    // ------------------------------------------------------------ recovery
+
+    fn cancel_recovery_timers(&mut self, tab_id: TabId) {
+        if let Some(tab) = self.tab_mut(tab_id) {
+            tab.recovery.trailing_seq = tab.recovery.trailing_seq.wrapping_add(1);
+            tab.recovery.max_seq = tab.recovery.max_seq.wrapping_add(1);
+            tab.recovery.max_armed = false;
+        }
+    }
+
+    /// Marks the tab's recovery snapshot dirty and (re)arms the 900 ms trailing
+    /// debounce plus a single 2 s maximum-interval watchdog while typing
+    /// continues without a pause. Timers refer to the tab by stable id and do
+    /// nothing if the tab has been closed.
+    fn schedule_recovery(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.recovery_dir.is_none() {
+            return;
+        }
+        let Some((trailing_seq, arm_max, max_seq)) = self.tab_mut(tab_id).map(|tab| {
+            tab.recovery.dirty = true;
+            tab.recovery.trailing_seq = tab.recovery.trailing_seq.wrapping_add(1);
+            let trailing_seq = tab.recovery.trailing_seq;
+            let arm_max = !tab.recovery.max_armed;
+            if arm_max {
+                tab.recovery.max_armed = true;
+                tab.recovery.max_seq = tab.recovery.max_seq.wrapping_add(1);
+            }
+            (trailing_seq, arm_max, tab.recovery.max_seq)
+        }) else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RECOVERY_DEBOUNCE).await;
             let _ = this.update(cx, |this, cx| {
-                if this.recovery.trailing_seq == trailing_seq
-                    && this.modified
-                    && this.recovery.dirty
-                    && this.recovery.dir.is_some()
-                {
-                    this.write_recovery_now(cx);
+                let ready = this.tab(tab_id).is_some_and(|tab| {
+                    tab.recovery.trailing_seq == trailing_seq && tab.modified && tab.recovery.dirty
+                });
+                if ready && this.recovery_dir.is_some() {
+                    this.write_recovery_now(tab_id, cx);
                 }
             });
         })
         .detach();
-        if !self.recovery.max_armed {
-            self.recovery.max_armed = true;
-            self.recovery.max_seq = self.recovery.max_seq.wrapping_add(1);
-            let max_seq = self.recovery.max_seq;
+        if arm_max {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RECOVERY_MAX_INTERVAL).await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.recovery.max_seq == max_seq {
-                        this.recovery.max_armed = false;
-                        if this.modified && this.recovery.dirty && this.recovery.dir.is_some() {
-                            this.write_recovery_now(cx);
+                    let should_write = match this.tab_mut(tab_id) {
+                        Some(tab) if tab.recovery.max_seq == max_seq => {
+                            tab.recovery.max_armed = false;
+                            tab.modified && tab.recovery.dirty
                         }
+                        _ => false,
+                    };
+                    if should_write && this.recovery_dir.is_some() {
+                        this.write_recovery_now(tab_id, cx);
                     }
                 });
             })
@@ -559,54 +967,83 @@ impl Editor {
         }
     }
 
-    fn recovery_record(&self, text: String) -> Option<RecoveryRecord> {
+    fn recovery_record(&self, tab_id: TabId, text: String) -> Option<RecoveryRecord> {
         if text.is_empty() {
             return None;
         }
+        let tab = self.tab(tab_id)?;
         Some(RecoveryRecord::new(
-            self.recovery.session_stamp,
-            self.document
+            tab.recovery.session_stamp,
+            tab.document
                 .path
                 .as_ref()
                 .map(|path| path.display().to_string()),
-            self.document.encoding,
-            self.document.line_ending,
+            tab.document.encoding,
+            tab.document.line_ending,
             text,
         ))
     }
 
-    fn recovery_flags(&self) -> (bool, bool) {
-        (self.recovery.write_failed, self.recovery.cleanup_failed)
+    /// Warning inputs that a snapshot write or cleanup retry can change: the
+    /// tab's write failure and the workspace-wide cleanup warning (stale-temp
+    /// cleanup, per-tab cleanup failures and orphaned closed-tab cleanup).
+    fn recovery_flags(&self, tab_id: TabId) -> (bool, bool) {
+        let write_failed = self
+            .tab(tab_id)
+            .is_some_and(|tab| tab.recovery.write_failed);
+        (write_failed, self.recovery_cleanup_warning())
     }
 
-    /// Writes the current snapshot atomically without forcing it to disk;
-    /// used by the debounce timers.
-    fn write_recovery_now(&mut self, cx: &mut Context<Self>) -> bool {
-        self.write_recovery_snapshot(cx, false)
+    /// Whether any recovery snapshot cleanup is still pending or failed and
+    /// should be surfaced in the status bar.
+    fn recovery_cleanup_warning(&self) -> bool {
+        self.recovery_stale_cleanup_failed
+            || !self.orphan_snapshot_paths.is_empty()
+            || !self.orphan_sources.is_empty()
+            || self.tabs.iter().any(|tab| tab.recovery.cleanup_failed)
     }
 
-    /// Writes the current snapshot atomically with `sync_all`; used before
-    /// any unsaved-changes prompt is shown.
-    fn write_recovery_now_synced(&mut self, cx: &mut Context<Self>) -> bool {
-        self.write_recovery_snapshot(cx, true)
+    /// Writes the tab's snapshot atomically without forcing it to disk; used
+    /// by the debounce timers.
+    fn write_recovery_now(&mut self, tab_id: TabId, cx: &mut Context<Self>) -> bool {
+        self.write_recovery_snapshot(tab_id, false, cx)
     }
 
-    fn write_recovery_snapshot(&mut self, cx: &mut Context<Self>, synced: bool) -> bool {
-        let before = self.recovery_flags();
-        let written = self.write_recovery_inner(cx, synced);
-        if self.recovery_flags() != before {
+    /// Writes the tab's snapshot atomically with `sync_all`; used before any
+    /// unsaved-changes prompt is shown.
+    fn write_recovery_now_synced(&mut self, tab_id: TabId, cx: &mut Context<Self>) -> bool {
+        self.write_recovery_snapshot(tab_id, true, cx)
+    }
+
+    fn write_recovery_snapshot(
+        &mut self,
+        tab_id: TabId,
+        synced: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let before = self.recovery_flags(tab_id);
+        let written = self.write_recovery_inner(tab_id, synced, cx);
+        if self.recovery_flags(tab_id) != before {
             cx.notify();
         }
         written
     }
 
-    fn write_recovery_inner(&mut self, cx: &mut Context<Self>, synced: bool) -> bool {
-        let Some(dir) = self.recovery.dir.clone() else {
+    fn write_recovery_inner(
+        &mut self,
+        tab_id: TabId,
+        synced: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(dir) = self.recovery_dir.clone() else {
             return true;
         };
-        let text = self.current_text(cx);
-        let Some(record) = self.recovery_record(text) else {
-            self.clear_recovery_sync();
+        if self.tab(tab_id).is_none() {
+            return false;
+        }
+        let text = self.tab_text(tab_id, cx);
+        let Some(record) = self.recovery_record(tab_id, text) else {
+            self.clear_recovery_sync(tab_id);
             return true;
         };
         let result = if synced {
@@ -616,86 +1053,178 @@ impl Editor {
         };
         match result {
             Ok(path) => {
-                self.recovery.session_path = Some(path);
-                self.recovery.dirty = false;
-                self.recovery.write_failed = false;
-                if let Some(source) = self.recovery.pending_source.clone() {
+                let pending = match self.tab_mut(tab_id) {
+                    Some(tab) => {
+                        tab.recovery.session_path = Some(path);
+                        tab.recovery.dirty = false;
+                        tab.recovery.write_failed = false;
+                        tab.recovery.pending_source.clone()
+                    }
+                    None => return false,
+                };
+                if let Some(source) = pending {
                     match recovery::remove_record_checked(&dir, &source) {
                         Ok(_) => {
-                            self.recovery.pending_source = None;
-                            self.recovery.cleanup_failed = false;
+                            if let Some(tab) = self.tab_mut(tab_id) {
+                                tab.recovery.pending_source = None;
+                                tab.recovery.cleanup_failed = false;
+                            }
                         }
                         Err(_) => {
-                            self.recovery.cleanup_failed = true;
+                            if let Some(tab) = self.tab_mut(tab_id) {
+                                tab.recovery.cleanup_failed = true;
+                            }
                         }
                     }
                 }
+                self.retry_orphan_cleanup();
                 true
             }
             Err(_) => {
                 // Keep any previous known-good snapshot path untouched and
                 // leave the document dirty so the next change or prompt
                 // retries the write.
-                self.recovery.dirty = true;
-                self.recovery.write_failed = true;
+                if let Some(tab) = self.tab_mut(tab_id) {
+                    tab.recovery.dirty = true;
+                    tab.recovery.write_failed = true;
+                }
                 false
             }
         }
     }
 
-    /// Cancels pending recovery timers and synchronously flushes the latest
-    /// snapshot. Returns `true` when the document is unmodified or a current
-    /// snapshot file exists. Called before every unsaved-changes prompt.
-    fn flush_recovery_sync(&mut self, cx: &mut Context<Self>) -> bool {
-        self.cancel_recovery_timers();
-        if !self.modified {
+    /// Cancels pending recovery timers for the tab and synchronously flushes
+    /// its latest snapshot. Returns `true` when the tab is unmodified or a
+    /// current snapshot file exists. Called before every unsaved-changes
+    /// prompt for that tab.
+    fn flush_recovery_sync(&mut self, tab_id: TabId, cx: &mut Context<Self>) -> bool {
+        self.cancel_recovery_timers(tab_id);
+        let Some(tab) = self.tab(tab_id) else {
+            return true;
+        };
+        if !tab.modified {
             return true;
         }
         // Also rewrite when the recorded snapshot file disappeared or was
         // replaced while the document was idle, so a forced termination during
         // the prompt cannot leave no snapshot on disk.
-        if self.recovery.dirty
-            || self.recovery.write_failed
-            || self
+        let needs_write = tab.recovery.dirty
+            || tab.recovery.write_failed
+            || tab
                 .recovery
                 .session_path
                 .as_deref()
-                .is_none_or(|path| !path.is_file())
-        {
-            self.write_recovery_now_synced(cx)
+                .is_none_or(|path| !path.is_file());
+        if needs_write {
+            self.write_recovery_now_synced(tab_id, cx)
         } else {
             true
         }
     }
 
-    /// Cancels pending timers and removes only this session's snapshot and
-    /// any pending handoff source snapshot. Removal failures stay tracked in
+    /// Flushes the latest recovery snapshot for every existing tab in `ids`.
+    /// Used before an unsaved-changes prompt so every modified document has a
+    /// durable snapshot even if the process is ended while the dialog is open.
+    fn flush_modified_tabs(&mut self, ids: &[TabId], cx: &mut Context<Self>) {
+        for &id in ids {
+            if self.tab(id).is_some() {
+                let _ = self.flush_recovery_sync(id, cx);
+            }
+        }
+    }
+
+    /// Cancels pending timers and removes only this tab's snapshot and any
+    /// pending handoff source snapshot. Removal failures stay tracked in
     /// `session_path`/`pending_source` and set `cleanup_failed`, so they are
     /// retried instead of being silently forgotten. The startup
-    /// `stale_cleanup_failed` flag is left intact until the next launch retries
-    /// stale-temp cleanup. Other snapshots in the shared folder are never
-    /// touched.
-    fn clear_recovery_sync(&mut self) {
-        self.cancel_recovery_timers();
-        self.recovery.dirty = false;
-        self.recovery.write_failed = false;
+    /// `recovery_stale_cleanup_failed` flag is left intact until the next
+    /// launch retries stale-temp cleanup. Other tabs' snapshots and other
+    /// processes' snapshots in the shared folder are never touched.
+    fn clear_recovery_sync(&mut self, tab_id: TabId) {
+        self.cancel_recovery_timers(tab_id);
+        let dir = self.recovery_dir.clone();
+        let Some(tab) = self.tab_mut(tab_id) else {
+            return;
+        };
+        tab.recovery.dirty = false;
+        tab.recovery.write_failed = false;
         let mut cleanup_failed = false;
-        if let Some(path) = self.recovery.session_path.take()
+        if let Some(path) = tab.recovery.session_path.take()
             && recovery::remove_record(&path).is_err()
         {
-            self.recovery.session_path = Some(path);
+            tab.recovery.session_path = Some(path);
             cleanup_failed = true;
         }
-        if let Some(source) = self.recovery.pending_source.clone() {
-            match self.recovery.dir.as_deref() {
+        let pending = tab.recovery.pending_source.clone();
+        if let Some(source) = pending {
+            match dir.as_deref() {
                 Some(dir) => match recovery::remove_record_checked(dir, &source) {
-                    Ok(_) => self.recovery.pending_source = None,
+                    Ok(_) => tab.recovery.pending_source = None,
                     Err(_) => cleanup_failed = true,
                 },
                 None => cleanup_failed = true,
             }
         }
-        self.recovery.cleanup_failed = cleanup_failed;
+        tab.recovery.cleanup_failed = cleanup_failed;
+        self.retry_orphan_cleanup();
+    }
+
+    /// Retries removal of snapshots whose cleanup previously failed, using
+    /// only exact single-record removal (never a folder-wide delete). Entries
+    /// whose removal succeeds or whose source is missing/changed are dropped
+    /// from the orphan lists; I/O failures stay tracked for later retries.
+    fn retry_orphan_cleanup(&mut self) {
+        let Some(dir) = self.recovery_dir.clone() else {
+            return;
+        };
+        self.orphan_snapshot_paths
+            .retain(|path| recovery::remove_record(path).is_err());
+        self.orphan_sources
+            .retain(|source| recovery::remove_record_checked(&dir, source).is_err());
+    }
+
+    /// Carries any recovery cleanup failure of `tab_id` into the workspace
+    /// orphan lists before the tab is removed, so failed snapshot deletions
+    /// survive the tab's removal and remain retried. The caller must have
+    /// called `clear_recovery_sync(tab_id)` first. The tab's own
+    /// `cleanup_failed` flag is cleared because the failure now lives in the
+    /// orphan lists.
+    fn release_tab_cleanup(&mut self, tab_id: TabId) {
+        let released = self.tab_mut(tab_id).map(|tab| {
+            tab.recovery.cleanup_failed = false;
+            (
+                tab.recovery.session_path.take(),
+                tab.recovery.pending_source.take(),
+            )
+        });
+        if let Some((snapshot_path, pending_source)) = released {
+            if let Some(path) = snapshot_path
+                && !self.orphan_snapshot_paths.contains(&path)
+            {
+                self.orphan_snapshot_paths.push(path);
+            }
+            if let Some(source) = pending_source
+                && !self.orphan_sources.contains(&source)
+            {
+                self.orphan_sources.push(source);
+            }
+        }
+        self.retry_orphan_cleanup();
+    }
+
+    /// Clears the tab's recovery state and removes it from the strip, keeping
+    /// any failed cleanup reachable through the workspace orphan lists.
+    fn remove_tab_with_cleanup(&mut self, tab_id: TabId) -> Option<usize> {
+        self.clear_recovery_sync(tab_id);
+        self.release_tab_cleanup(tab_id);
+        self.remove_tab_raw(tab_id)
+    }
+
+    fn clear_all_recovery_sync(&mut self) {
+        let ids: Vec<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            self.clear_recovery_sync(id);
+        }
     }
 
     fn restore_recovered(
@@ -704,13 +1233,33 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dir) = self.recovery.dir.clone() else {
-            self.recovery.offered_error = Some(RecoveryDialogError::RestoreFailed);
+        if !matches!(self.dialog, Some(Dialog::Recovered { .. })) {
+            return;
+        }
+        let Some(dir) = self.recovery_dir.clone() else {
+            self.recovery_offered_error = Some(RecoveryDialogError::RestoreFailed);
+            cx.notify();
+            return;
+        };
+        // Restore into the pristine active tab when possible; never overwrite
+        // an existing non-pristine document.
+        let reuse_active = self.active_is_pristine(cx);
+        let target = if reuse_active {
+            self.active
+        } else {
+            self.create_tab(window, cx)
+        };
+        let created_new = !reuse_active;
+        let Some(stamp) = self.tab(target).map(|tab| tab.recovery.session_stamp) else {
+            if created_new {
+                self.tabs.retain(|tab| tab.id != target);
+            }
+            self.recovery_offered_error = Some(RecoveryDialogError::RestoreFailed);
             cx.notify();
             return;
         };
         let new_record = RecoveryRecord::new(
-            self.recovery.session_stamp,
+            stamp,
             None,
             record.encoding,
             record.line_ending,
@@ -719,41 +1268,47 @@ impl Editor {
         let handoff = match recovery::handoff_restore(&dir, &record, &new_record) {
             Ok(handoff) => handoff,
             Err(_) => {
-                self.recovery.offered_error = Some(RecoveryDialogError::RestoreFailed);
+                if created_new {
+                    self.tabs.retain(|tab| tab.id != target);
+                }
+                self.recovery_offered_error = Some(RecoveryDialogError::RestoreFailed);
                 cx.notify();
                 return;
             }
         };
-        self.cancel_recovery_timers();
-        self.recovery.offered_error = None;
-        self.recovery.session_path = Some(handoff.new_path);
-        self.recovery.pending_source = if handoff.source_removed {
-            None
-        } else {
-            Some(record.clone())
-        };
-        self.recovery.dirty = false;
-        self.recovery.write_failed = false;
-        // A benign missing/changed source needs no warning; an I/O cleanup
-        // error is surfaced now and retried on the next snapshot write.
-        self.recovery.cleanup_failed = handoff.source_cleanup_error;
+        self.cancel_recovery_timers(target);
+        self.recovery_offered_error = None;
+        let modified = !record.text.is_empty();
+        if let Some(tab) = self.tab_mut(target) {
+            tab.recovery.session_path = Some(handoff.new_path);
+            tab.recovery.pending_source = if handoff.source_removed {
+                None
+            } else {
+                Some(record.clone())
+            };
+            tab.recovery.dirty = false;
+            tab.recovery.write_failed = false;
+            // A benign missing/changed source needs no warning; an I/O cleanup
+            // error is surfaced now and retried on the next snapshot write.
+            tab.recovery.cleanup_failed = handoff.source_cleanup_error;
+            tab.document = Document {
+                path: None,
+                encoding: record.encoding,
+                line_ending: record.line_ending,
+                saved_text: String::new(),
+                disk: None,
+            };
+            tab.modified = modified;
+        }
+        self.set_tab_text(target, &record.text, window, cx);
+        self.active = target;
         self.dialog = None;
         self.open_menu = None;
-        self.document = Document {
-            path: None,
-            encoding: record.encoding,
-            line_ending: record.line_ending,
-            saved_text: String::new(),
-            disk: None,
-        };
-        let non_empty = !record.text.is_empty();
-        self.modified = non_empty;
-        self.editor
-            .update(cx, |state, cx| state.set_value(record.text, window, cx));
+        self.ensure_active_tab_visible(window);
         self.sync_window_title(window);
         self.refocus_editor(window, cx);
-        if self.modified {
-            self.schedule_recovery(cx);
+        if modified {
+            self.schedule_recovery(target, cx);
         }
         cx.notify();
     }
@@ -764,19 +1319,22 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let removed = match self.recovery.dir.as_deref() {
+        if !matches!(self.dialog, Some(Dialog::Recovered { .. })) {
+            return;
+        }
+        let removed = match self.recovery_dir.as_deref() {
             Some(dir) => recovery::remove_record_checked(dir, &record),
             None => Ok(false),
         };
         match removed {
             Ok(_) => {
-                self.recovery.offered_error = None;
+                self.recovery_offered_error = None;
                 self.dialog = None;
                 self.refocus_editor(window, cx);
                 cx.notify();
             }
             Err(_) => {
-                self.recovery.offered_error = Some(RecoveryDialogError::DiscardFailed);
+                self.recovery_offered_error = Some(RecoveryDialogError::DiscardFailed);
                 cx.notify();
             }
         }
@@ -789,25 +1347,17 @@ impl Editor {
     }
 
     fn refocus_editor(&self, window: &mut Window, cx: &mut App) {
-        self.editor.update(cx, |state, cx| state.focus(window, cx));
-    }
-
-    fn document_display_name(&self) -> String {
-        self.document
-            .path
-            .as_deref()
-            .and_then(Path::file_name)
-            .map_or_else(
-                || i18n::text(self.language, Key::Untitled).to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            )
+        if let Some(tab) = self.tab(self.active) {
+            tab.editor.update(cx, |state, cx| state.focus(window, cx));
+        }
     }
 
     fn sync_window_title(&mut self, window: &mut Window) {
+        let modified = self.active_tab().is_some_and(|tab| tab.modified);
         let title = format!(
             "{}{} - {APP_NAME}",
-            if self.modified { "*" } else { "" },
-            self.document_display_name()
+            if modified { "*" } else { "" },
+            self.active_display_name()
         );
         if title != self.last_window_title {
             window.set_window_title(&title);
@@ -825,12 +1375,12 @@ impl Editor {
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.dialog.take() {
             if matches!(dialog, Dialog::StartupOpenError { .. }) {
-                self.request_action(PendingAction::CloseWindow, window, cx);
+                self.finish_window_close(window);
                 return;
             }
             if matches!(dialog, Dialog::Recovered { .. }) {
                 // "Not Now" / Escape keeps the snapshot and hides any error.
-                self.recovery.offered_error = None;
+                self.recovery_offered_error = None;
             }
             self.refocus_editor(window, cx);
             cx.notify();
@@ -858,90 +1408,6 @@ impl Editor {
         );
     }
 
-    fn try_load_path(
-        &mut self,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), ReadFileError> {
-        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        let loaded = read_text_file(&absolute)?;
-        let document = Document::from_loaded(absolute, loaded);
-        let text = document.saved_text.clone();
-
-        self.clear_recovery_sync();
-        self.document = document;
-        self.modified = false;
-        self.dialog = None;
-        self.open_menu = None;
-        self.editor
-            .update(cx, |state, cx| state.set_value(text, window, cx));
-        self.sync_window_title(window);
-        self.refocus_editor(window, cx);
-        cx.notify();
-        Ok(())
-    }
-
-    fn reset_to_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_recovery_sync();
-        self.document = Document::untitled();
-        self.modified = false;
-        self.dialog = None;
-        self.open_menu = None;
-        self.editor
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        self.sync_window_title(window);
-        self.refocus_editor(window, cx);
-        cx.notify();
-    }
-
-    fn request_action(
-        &mut self,
-        action: PendingAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.picker_busy || self.dialog.is_some() {
-            return;
-        }
-        self.open_menu = None;
-        if self.modified {
-            // Flush the latest text before the prompt is shown so even a
-            // forced termination during the dialog cannot lose it.
-            let _ = self.flush_recovery_sync(cx);
-            self.open_dialog(Dialog::Unsaved { action }, window, cx);
-        } else {
-            self.perform_action(action, window, cx);
-        }
-    }
-
-    fn perform_action(
-        &mut self,
-        action: PendingAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            PendingAction::New => self.reset_to_untitled(window, cx),
-            PendingAction::OpenPath(path) => {
-                if let Err(error) = self.try_load_path(&path, window, cx) {
-                    let title = i18n::text(self.language, Key::ErrorOpenTitle).to_string();
-                    let message = i18n::read_error_message(self.language, &error);
-                    self.show_error(&title, message, window, cx);
-                }
-            }
-            PendingAction::CloseWindow => {
-                self.clear_recovery_sync();
-                self.materials.shutdown();
-                window.remove_window();
-            }
-        }
-    }
-
-    fn current_text(&self, cx: &App) -> String {
-        self.editor.read(cx).value().to_string()
-    }
-
     // ------------------------------------------------------------ file pickers
 
     fn begin_open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -951,9 +1417,8 @@ impl Editor {
         self.open_menu = None;
         self.picker_busy = true;
         let start_dir = self
-            .document
-            .path
-            .as_ref()
+            .tab(self.active)
+            .and_then(|tab| tab.document.path.as_ref())
             .and_then(|path| path.parent().map(Path::to_path_buf))
             .or_else(file_dialog::default_start_dir);
         let owner = file_dialog::owner_of(window);
@@ -969,9 +1434,7 @@ impl Editor {
                 let _ = this.update(cx, |this, cx| {
                     this.picker_busy = false;
                     match picked {
-                        Ok(Some(path)) => {
-                            this.request_action(PendingAction::OpenPath(path), window, cx);
-                        }
+                        Ok(Some(path)) => this.open_paths(&[path], false, window, cx),
                         Ok(None) => {
                             this.refocus_editor(window, cx);
                             cx.notify();
@@ -993,28 +1456,29 @@ impl Editor {
 
     fn begin_save_as(
         &mut self,
+        tab_id: TabId,
         continuation: Option<PendingAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker_busy {
+        if self.picker_busy || self.tab(tab_id).is_none() {
             return;
         }
+        let untitled_name = format!("{}.txt", i18n::text(self.language, Key::Untitled));
+        let (suggested_name, start_dir) =
+            match self.tab(tab_id).and_then(|tab| tab.document.path.as_ref()) {
+                Some(path) => {
+                    let name = path.file_name().map_or_else(
+                        || untitled_name.clone(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    (name, path.parent().map(Path::to_path_buf))
+                }
+                None => (untitled_name, file_dialog::default_start_dir()),
+            };
         self.open_menu = None;
         self.dialog = None;
         self.picker_busy = true;
-
-        let untitled_name = format!("{}.txt", i18n::text(self.language, Key::Untitled));
-        let (suggested_name, start_dir) = match &self.document.path {
-            Some(path) => {
-                let name = path.file_name().map_or_else(
-                    || untitled_name.clone(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                (name, path.parent().map(Path::to_path_buf))
-            }
-            None => (untitled_name, file_dialog::default_start_dir()),
-        };
 
         let owner = file_dialog::owner_of(window);
         let title = i18n::text(self.language, Key::DialogSaveAsTitle).to_string();
@@ -1028,7 +1492,9 @@ impl Editor {
                 let _ = this.update(cx, |this, cx| {
                     this.picker_busy = false;
                     match picked {
-                        Ok(Some(path)) => this.save_to_chosen_path(path, continuation, window, cx),
+                        Ok(Some(path)) => {
+                            this.save_to_chosen_path(tab_id, path, continuation, window, cx)
+                        }
                         Ok(None) => {
                             this.refocus_editor(window, cx);
                             cx.notify();
@@ -1053,26 +1519,48 @@ impl Editor {
         if self.picker_busy {
             return;
         }
-        if self.document.path.is_some() && self.document.disk.is_some() {
-            self.save_current_path(continuation, window, cx);
+        self.save_tab(self.active, continuation, window, cx);
+    }
+
+    fn save_tab(
+        &mut self,
+        tab_id: TabId,
+        continuation: Option<PendingAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker_busy {
+            return;
+        }
+        let Some(has_target) = self
+            .tab(tab_id)
+            .map(|tab| tab.document.path.is_some() && tab.document.disk.is_some())
+        else {
+            return;
+        };
+        if has_target {
+            self.save_current_path(tab_id, continuation, window, cx);
         } else {
-            self.begin_save_as(continuation, window, cx);
+            self.begin_save_as(tab_id, continuation, window, cx);
         }
     }
 
     fn save_current_path(
         &mut self,
+        tab_id: TabId,
         continuation: Option<PendingAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(path), Some(fingerprint)) =
-            (self.document.path.clone(), self.document.disk.clone())
+        let Some((path, fingerprint)) = self
+            .tab(tab_id)
+            .and_then(|tab| Some((tab.document.path.clone()?, tab.document.disk.clone()?)))
         else {
-            self.begin_save_as(continuation, window, cx);
+            self.begin_save_as(tab_id, continuation, window, cx);
             return;
         };
         self.write_path(
+            tab_id,
             path,
             SaveExpectation::Match(&fingerprint),
             continuation,
@@ -1083,16 +1571,24 @@ impl Editor {
 
     fn save_to_chosen_path(
         &mut self,
+        tab_id: TabId,
         path: PathBuf,
         continuation: Option<PendingAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.tab(tab_id).is_none() {
+            return;
+        }
         let absolute = std::path::absolute(&path).unwrap_or(path);
-        if self.same_as_current_path(&absolute) && self.document.disk.is_some() {
+        if self.same_as_current_path(tab_id, &absolute)
+            && self
+                .tab(tab_id)
+                .is_some_and(|tab| tab.document.disk.is_some())
+        {
             // Saving over the file this document came from still goes through
             // the external-change check.
-            self.save_current_path(continuation, window, cx);
+            self.save_current_path(tab_id, continuation, window, cx);
             return;
         }
 
@@ -1103,59 +1599,72 @@ impl Editor {
         } else {
             SaveExpectation::Absent
         };
-        self.write_path(absolute, expectation, continuation, window, cx);
+        self.write_path(tab_id, absolute, expectation, continuation, window, cx);
     }
 
-    fn same_as_current_path(&self, candidate: &Path) -> bool {
-        let Some(current) = &self.document.path else {
-            return false;
-        };
-        same_file_path(current, candidate)
+    fn same_as_current_path(&self, tab_id: TabId, candidate: &Path) -> bool {
+        self.tab(tab_id)
+            .and_then(|tab| tab.document.path.as_deref())
+            .is_some_and(|current| same_file_path(current, candidate))
     }
 
-    /// Whether `path` is the exact stored path of the open document. A
+    /// Whether `path` is the exact stored path of the tab's document. A
     /// retargeted link for any other path came from a Save As destination, so
-    /// reloading it would replace the current document.
-    fn is_open_document_path(&self, path: &Path) -> bool {
-        self.document.path.as_deref() == Some(path)
+    /// reloading it would replace the document.
+    fn is_open_document_path(&self, tab_id: TabId, path: &Path) -> bool {
+        self.tab(tab_id)
+            .and_then(|tab| tab.document.path.as_deref())
+            == Some(path)
     }
 
     fn write_path(
         &mut self,
+        tab_id: TabId,
         path: PathBuf,
         expectation: SaveExpectation<'_>,
         continuation: Option<PendingAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.current_text(cx);
+        let (encoding, line_ending) = match self.tab(tab_id) {
+            Some(tab) => (tab.document.encoding, tab.document.line_ending),
+            None => return,
+        };
+        let text = self.tab_text(tab_id, cx);
         let saved_text = normalize_newlines(&text).into_owned();
-        let encoding = self.document.encoding;
-        let line_ending = self.document.line_ending;
-
         match write_text_file(&path, &text, line_ending, encoding, expectation) {
             Ok(fingerprint) => {
-                self.document
-                    .mark_saved(path, saved_text, encoding, fingerprint);
-                self.modified = false;
+                if let Some(tab) = self.tab_mut(tab_id) {
+                    tab.document
+                        .mark_saved(path, saved_text, encoding, fingerprint);
+                    tab.modified = false;
+                }
                 self.dialog = None;
                 self.open_menu = None;
-                self.clear_recovery_sync();
-                self.sync_window_title(window);
+                self.clear_recovery_sync(tab_id);
+                if self.active == tab_id {
+                    self.sync_window_title(window);
+                }
+                self.ensure_active_tab_visible(window);
                 match continuation {
-                    Some(action) => self.perform_action(action, window, cx),
-                    None => {
+                    Some(PendingAction::CloseStep(step)) if step.tab == tab_id => {
+                        self.remove_tab_with_cleanup(tab_id);
+                        self.advance_close_plan(step.remaining, step.close_window, window, cx);
+                    }
+                    Some(PendingAction::CloseStep(_)) | None => {
+                        self.sync_window_title(window);
                         self.refocus_editor(window, cx);
                         cx.notify();
                     }
                 }
             }
-            Err(error) => self.handle_save_error(path, error, continuation, window, cx),
+            Err(error) => self.handle_save_error(tab_id, path, error, continuation, window, cx),
         }
     }
 
     fn handle_save_error(
         &mut self,
+        tab_id: TabId,
         path: PathBuf,
         error: SaveError,
         continuation: Option<PendingAction>,
@@ -1163,21 +1672,19 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if let Some(kind) = error.conflict_kind() {
-            if kind == ConflictKind::Retargeted && !self.is_open_document_path(&path) {
+            if kind == ConflictKind::Retargeted && !self.is_open_document_path(tab_id, &path) {
                 // The chosen Save As link changed while saving. Reloading it
-                // would load that link's target into the current document and
-                // discard edits, so only report the error.
+                // would load that link's target into this document and discard
+                // edits, so only report the error.
                 let title = i18n::text(self.language, Key::ErrorSaveTitle).to_string();
-                let name = path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
+                let name = error_file_label(&path);
                 let message = i18n::save_as_retargeted_message(self.language, &name);
                 self.show_error(&title, message, window, cx);
                 return;
             }
             self.open_dialog(
                 Dialog::Conflict {
+                    tab: tab_id,
                     path,
                     kind,
                     continuation,
@@ -1192,37 +1699,51 @@ impl Editor {
         }
     }
 
-    // ------------------------------------------------------------ dialog choices
-
-    fn unsaved_save(&mut self, action: PendingAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.dialog = None;
-        if self.document.path.is_some() && self.document.disk.is_some() {
-            self.save_current_path(Some(action), window, cx);
-        } else {
-            self.begin_save_as(Some(action), window, cx);
-        }
-    }
-
-    fn unsaved_discard(
+    fn reload_tab_from_disk(
         &mut self,
-        action: PendingAction,
+        tab_id: TabId,
+        path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.dialog = None;
-        self.clear_recovery_sync();
-        self.perform_action(action, window, cx);
+    ) -> Result<(), ReadFileError> {
+        if self.tab(tab_id).is_none() {
+            return Ok(());
+        }
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let loaded = read_text_file(&absolute)?;
+        let document = Document::from_loaded(absolute, loaded);
+        let text = document.saved_text.clone();
+        if let Some(tab) = self.tab_mut(tab_id) {
+            tab.document = document;
+            tab.modified = false;
+        }
+        self.clear_recovery_sync(tab_id);
+        self.set_tab_text(tab_id, &text, window, cx);
+        if self.active == tab_id {
+            self.sync_window_title(window);
+        }
+        Ok(())
     }
 
     fn conflict_overwrite(
         &mut self,
+        tab_id: TabId,
         path: PathBuf,
         continuation: Option<PendingAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(&self.dialog, Some(Dialog::Conflict { tab, .. }) if *tab == tab_id) {
+            return;
+        }
         self.dialog = None;
+        if self.tab(tab_id).is_none() {
+            self.refocus_editor(window, cx);
+            cx.notify();
+            return;
+        }
         self.write_path(
+            tab_id,
             path,
             SaveExpectation::ConfirmedOverwrite,
             continuation,
@@ -1233,18 +1754,29 @@ impl Editor {
 
     fn conflict_reload(
         &mut self,
+        tab_id: TabId,
         path: PathBuf,
         continuation: Option<PendingAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(&self.dialog, Some(Dialog::Conflict { tab, .. }) if *tab == tab_id) {
+            return;
+        }
         self.dialog = None;
-        match self.try_load_path(&path, window, cx) {
-            Ok(()) => {
-                if let Some(action) = continuation {
-                    self.perform_action(action, window, cx);
+        match self.reload_tab_from_disk(tab_id, &path, window, cx) {
+            Ok(()) => match continuation {
+                Some(PendingAction::CloseStep(step)) if step.tab == tab_id => {
+                    self.remove_tab_with_cleanup(tab_id);
+                    self.advance_close_plan(step.remaining, step.close_window, window, cx);
                 }
-            }
+                _ => {
+                    self.ensure_active_tab_visible(window);
+                    self.sync_window_title(window);
+                    self.refocus_editor(window, cx);
+                    cx.notify();
+                }
+            },
             Err(error) => {
                 let title = i18n::text(self.language, Key::ErrorReloadTitle).to_string();
                 let message = i18n::read_error_message(self.language, &error);
@@ -1253,11 +1785,210 @@ impl Editor {
         }
     }
 
+    // ------------------------------------------------------------ tab closing
+
+    /// Removes the tab from the strip without touching its recovery state and
+    /// chooses a valid neighbour when the removed tab was active. Returns the
+    /// removed strip index.
+    fn remove_tab_raw(&mut self, tab_id: TabId) -> Option<usize> {
+        let index = self.tab_index(tab_id)?;
+        let was_active = self.active == tab_id;
+        self.tabs.remove(index);
+        self.tab_scroll_start = workspace::scroll_start_after_removal(self.tab_scroll_start, index);
+        if was_active
+            && !self.tabs.is_empty()
+            && let Some(next_index) = workspace::next_active_after_close(index, self.tabs.len())
+            && let Some(next_id) = self.tab_id_at(next_index)
+        {
+            self.active = next_id;
+        }
+        if self.tab(self.active).is_none()
+            && let Some(first) = self.tabs.first()
+        {
+            self.active = first.id;
+        }
+        let max_start = self.tabs.len().saturating_sub(1);
+        if self.tab_scroll_start > max_start {
+            self.tab_scroll_start = max_start;
+        }
+        Some(index)
+    }
+
+    fn finish_close_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab(tab_id).is_none() {
+            return;
+        }
+        self.remove_tab_with_cleanup(tab_id);
+        if self.tabs.is_empty() {
+            self.finish_window_close(window);
+            return;
+        }
+        self.ensure_active_tab_visible(window);
+        self.sync_window_title(window);
+        self.refocus_editor(window, cx);
+        cx.notify();
+    }
+
+    /// Continues a close request after the current step's tab has been removed.
+    /// Prompts for the next modified tab when one remains, otherwise finishes
+    /// by closing the window (when requested or when no tabs remain) or by
+    /// focusing the surviving tab.
+    fn advance_close_plan(
+        &mut self,
+        mut remaining: Vec<TabId>,
+        close_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        while let Some(next) = remaining.first().copied() {
+            let rest = remaining[1..].to_vec();
+            if self.tab(next).is_none() {
+                remaining = rest;
+                continue;
+            }
+            self.activate_tab(next, window, cx);
+            // Protect every tab that is still awaiting a prompt, not only the
+            // one the next dialog is about.
+            let mut flush_ids = Vec::with_capacity(rest.len() + 1);
+            flush_ids.push(next);
+            flush_ids.extend(rest.iter().copied());
+            self.flush_modified_tabs(&flush_ids, cx);
+            self.open_dialog(
+                Dialog::Unsaved {
+                    step: CloseStep {
+                        tab: next,
+                        remaining: rest,
+                        close_window,
+                    },
+                },
+                window,
+                cx,
+            );
+            return;
+        }
+        if close_window || self.tabs.is_empty() {
+            self.finish_window_close(window);
+        } else {
+            self.ensure_active_tab_visible(window);
+            self.sync_window_title(window);
+            self.refocus_editor(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn finish_window_close(&mut self, window: &mut Window) {
+        self.clear_all_recovery_sync();
+        self.materials.shutdown();
+        window.remove_window();
+    }
+
+    /// Closes one tab. A modified tab is prompted about first; a clean tab is
+    /// removed immediately, closing the window when it was the last tab.
+    fn close_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        self.open_menu = None;
+        let Some(modified) = self.tab(tab_id).map(|tab| tab.modified) else {
+            return;
+        };
+        if modified {
+            // Protect the text before the prompt is shown: RustyFiles or the
+            // system may end the process while the dialog is open. Flush every
+            // modified tab, not only the one being asked about.
+            let modified_ids: Vec<TabId> = self
+                .tabs
+                .iter()
+                .filter(|tab| tab.modified)
+                .map(|tab| tab.id)
+                .collect();
+            self.flush_modified_tabs(&modified_ids, cx);
+            self.activate_tab(tab_id, window, cx);
+            self.open_dialog(
+                Dialog::Unsaved {
+                    step: CloseStep {
+                        tab: tab_id,
+                        remaining: Vec::new(),
+                        close_window: false,
+                    },
+                },
+                window,
+                cx,
+            );
+        } else {
+            self.finish_close_tab(tab_id, window, cx);
+        }
+    }
+
+    /// Collects modified tabs in strip order and starts the unsaved-changes
+    /// sequence. Returns `true` when the window has no unsaved documents and
+    /// the caller may close it immediately.
+    fn begin_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let modified_flags: Vec<bool> = self.tabs.iter().map(|tab| tab.modified).collect();
+        let ids: Vec<TabId> = workspace::ClosePlan::new(&modified_flags)
+            .filter_map(|index| self.tab_id_at(index))
+            .collect();
+        let Some((&first, rest)) = ids.split_first() else {
+            self.clear_all_recovery_sync();
+            self.materials.shutdown();
+            return true;
+        };
+        let remaining = rest.to_vec();
+        self.open_menu = None;
+        self.activate_tab(first, window, cx);
+        // Protect the text of every modified tab before the first prompt is
+        // shown.
+        self.flush_modified_tabs(&ids, cx);
+        self.open_dialog(
+            Dialog::Unsaved {
+                step: CloseStep {
+                    tab: first,
+                    remaining,
+                    close_window: true,
+                },
+            },
+            window,
+            cx,
+        );
+        false
+    }
+
+    /// File -> Exit and the Quit action: the same close logic as the window
+    /// close request, but the window is removed directly when nothing needs
+    /// prompting.
+    fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker_busy || self.dialog.is_some() {
+            return;
+        }
+        if self.on_close_requested(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    fn unsaved_save(&mut self, step: CloseStep, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(&self.dialog, Some(Dialog::Unsaved { step: current }) if *current == step) {
+            return;
+        }
+        let tab_id = step.tab;
+        self.dialog = None;
+        self.open_menu = None;
+        self.save_tab(tab_id, Some(PendingAction::CloseStep(step)), window, cx);
+    }
+
+    fn unsaved_discard(&mut self, step: CloseStep, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(&self.dialog, Some(Dialog::Unsaved { step: current }) if *current == step) {
+            return;
+        }
+        self.dialog = None;
+        self.remove_tab_with_cleanup(step.tab);
+        self.advance_close_plan(step.remaining, step.close_window, window, cx);
+    }
+
     // ------------------------------------------------------------ actions
 
     fn on_new_document(&mut self, _: &NewDocument, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_use_document_actions() {
-            self.request_action(PendingAction::New, window, cx);
+            self.new_document(window, cx);
         }
     }
 
@@ -1280,19 +2011,39 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.can_use_document_actions() {
-            self.begin_save_as(None, window, cx);
+            let active = self.active;
+            self.begin_save_as(active, None, window, cx);
+        }
+    }
+
+    fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use_document_actions() {
+            self.cycle_active_tab(true, window, cx);
+        }
+    }
+
+    fn on_previous_tab(&mut self, _: &PreviousTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use_document_actions() {
+            self.cycle_active_tab(false, window, cx);
+        }
+    }
+
+    fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use_document_actions() {
+            let active = self.active;
+            self.close_tab(active, window, cx);
         }
     }
 
     fn on_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_use_document_actions() {
-            self.request_action(PendingAction::CloseWindow, window, cx);
+            self.request_close_window(window, cx);
         }
     }
 
     fn dialog_confirm(&mut self, _: &DialogConfirm, window: &mut Window, cx: &mut Context<Self>) {
         match self.dialog.clone() {
-            Some(Dialog::Unsaved { action }) => self.unsaved_save(action, window, cx),
+            Some(Dialog::Unsaved { step }) => self.unsaved_save(step, window, cx),
             Some(Dialog::Conflict { .. }) => self.cancel_dialog(window, cx),
             Some(Dialog::Recovered { record }) => self.restore_recovered(record, window, cx),
             #[cfg(windows)]
@@ -1353,11 +2104,14 @@ impl Editor {
         self.open_menu = None;
 
         match action {
-            MenuAction::FileNew => self.request_action(PendingAction::New, window, cx),
+            MenuAction::FileNew => self.new_document(window, cx),
             MenuAction::FileOpen => self.begin_open_dialog(window, cx),
             MenuAction::FileSave => self.request_save(None, window, cx),
-            MenuAction::FileSaveAs => self.begin_save_as(None, window, cx),
-            MenuAction::FileExit => self.request_action(PendingAction::CloseWindow, window, cx),
+            MenuAction::FileSaveAs => {
+                let active = self.active;
+                self.begin_save_as(active, None, window, cx);
+            }
+            MenuAction::FileExit => self.request_close_window(window, cx),
             MenuAction::EditUndo => self.dispatch_editor_action(Box::new(Undo), window, cx),
             MenuAction::EditRedo => self.dispatch_editor_action(Box::new(Redo), window, cx),
             MenuAction::EditCut => self.dispatch_editor_action(Box::new(Cut), window, cx),
@@ -1433,8 +2187,10 @@ impl Editor {
         let wrap = !self.settings.word_wrap;
         self.settings.word_wrap = wrap;
         self.settings.save();
-        self.editor
-            .update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
+        for tab in &self.tabs {
+            tab.editor
+                .update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
+        }
         self.refocus_editor(window, cx);
     }
 
@@ -1558,7 +2314,8 @@ impl Editor {
 
     // ------------------------------------------------------------ window close
 
-    /// Called for both the title-bar Close button and Alt+F4.
+    /// Called for both the title-bar Close button and Alt+F4. Returns `true`
+    /// when the window has no unsaved documents and may close immediately.
     pub fn on_close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if matches!(self.dialog, Some(Dialog::StartupOpenError { .. })) && !self.picker_busy {
             self.dialog = None;
@@ -1566,32 +2323,14 @@ impl Editor {
         if self.picker_busy || self.dialog.is_some() {
             return false;
         }
-        if self.modified {
-            // Protect the text before the prompt is shown: RustyFiles or the
-            // system may end the process while the dialog is open.
-            let _ = self.flush_recovery_sync(cx);
-            self.open_dialog(
-                Dialog::Unsaved {
-                    action: PendingAction::CloseWindow,
-                },
-                window,
-                cx,
-            );
-            return false;
-        }
-        self.clear_recovery_sync();
-        self.materials.shutdown();
-        true
+        self.begin_window_close(window, cx)
     }
 }
 
 /// Starts the rustypad desktop application.
 pub fn run() {
     #[cfg(windows)]
-    if std::env::args_os()
-        .skip(1)
-        .eq([std::ffi::OsString::from("--uninstall")])
-    {
+    if is_uninstall_invocation(std::env::args_os().skip(1)) {
         if crate::associations::change(true).is_err() {
             std::process::exit(1);
         }
@@ -1678,4 +2417,78 @@ pub fn run() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_titles_use_file_names_or_translated_untitled_with_ordinals() {
+        let path = Path::new(r"C:\Notes\список.txt");
+        assert_eq!(tab_title(Language::En, Some(path), None), "список.txt");
+        assert_eq!(tab_title(Language::Ru, Some(path), Some(2)), "список.txt");
+        assert_eq!(tab_title(Language::En, None, None), "Untitled");
+        assert_eq!(tab_title(Language::Ru, None, None), "Без имени");
+        assert_eq!(tab_title(Language::En, None, Some(1)), "Untitled 1");
+        assert_eq!(tab_title(Language::En, None, Some(2)), "Untitled 2");
+        assert_eq!(tab_title(Language::Ru, None, Some(1)), "Без имени 1");
+        assert_eq!(tab_title(Language::Ru, None, Some(2)), "Без имени 2");
+    }
+
+    #[test]
+    fn untitled_ordinals_exist_only_for_several_untitled_tabs() {
+        let file = Path::new(r"C:\Notes\a.txt");
+        // No untitled tabs.
+        let paths = [Some(file), Some(file)];
+        assert_eq!(untitled_ordinal(&paths, 0), None);
+        assert_eq!(untitled_ordinal(&paths, 1), None);
+        // A single untitled tab stays unnumbered.
+        let paths = [None, Some(file)];
+        assert_eq!(untitled_ordinal(&paths, 0), None);
+        assert_eq!(untitled_ordinal(&paths, 1), None);
+        // Several untitled tabs are numbered in strip order; saved tabs get
+        // no ordinal.
+        let paths = [None, Some(file), None, None];
+        assert_eq!(untitled_ordinal(&paths, 0), Some(1));
+        assert_eq!(untitled_ordinal(&paths, 1), None);
+        assert_eq!(untitled_ordinal(&paths, 2), Some(2));
+        assert_eq!(untitled_ordinal(&paths, 3), Some(3));
+        // Empty strip and out-of-range index.
+        let empty: [Option<&Path>; 0] = [];
+        assert_eq!(untitled_ordinal(&empty, 0), None);
+        assert_eq!(untitled_ordinal(&paths, 9), None);
+    }
+
+    #[test]
+    fn open_error_message_keeps_single_errors_and_labels_multiple_files() {
+        let first = ReadFileError::NotFound(PathBuf::from(r"C:\Notes\one.txt"));
+        let second = ReadFileError::Binary(PathBuf::from(r"C:\Notes\two.bin"));
+
+        let single = open_error_message(Language::En, &[("one.txt".to_string(), first.clone())]);
+        assert_eq!(single, i18n::read_error_message(Language::En, &first));
+
+        let multiple = open_error_message(
+            Language::En,
+            &[
+                ("one.txt".to_string(), first),
+                ("two.bin".to_string(), second),
+            ],
+        );
+        assert!(multiple.contains("one.txt: "));
+        assert!(multiple.contains("two.bin: "));
+        assert!(multiple.contains("could not be found"));
+        assert!(multiple.contains("binary"));
+        assert!(multiple.contains("\n\n"));
+        assert_eq!(open_error_message(Language::En, &[]), "");
+    }
+
+    #[test]
+    fn error_file_label_prefers_the_file_name() {
+        assert_eq!(
+            error_file_label(Path::new(r"C:\My Notes\план.txt")),
+            "план.txt"
+        );
+        assert_eq!(error_file_label(Path::new(r"C:\")), r"C:\");
+    }
 }

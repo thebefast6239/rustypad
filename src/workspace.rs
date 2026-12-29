@@ -121,6 +121,84 @@ impl Iterator for ClosePlan {
     }
 }
 
+/// Scroll start after removing the tab at `removed_index` from a strip whose
+/// visible window currently starts at `start`.
+///
+/// Removing a tab left of the window shifts the window left with it so the
+/// same tabs stay visible; removing at or after the start keeps it unchanged
+/// (the caller clamps the result to the remaining strip).
+pub fn scroll_start_after_removal(start: TabIndex, removed_index: TabIndex) -> TabIndex {
+    if removed_index < start {
+        start.saturating_sub(1)
+    } else {
+        start
+    }
+}
+
+/// Contiguous range of tabs visible from `start` within `available` width.
+///
+/// The tab at `start` is always included when `widths` is not empty, even if
+/// that single tab is wider than `available`. `start` is clamped to the last
+/// tab; an empty strip yields `0..0`.
+pub fn visible_tab_window(
+    start: TabIndex,
+    widths: &[f32],
+    available: f32,
+) -> std::ops::Range<TabIndex> {
+    if widths.is_empty() {
+        return 0..0;
+    }
+    let start = start.min(widths.len() - 1);
+    let mut end = start;
+    let mut used = 0.0;
+    while end < widths.len() {
+        let next = used + widths[end].max(0.0);
+        if end > start && next > available {
+            break;
+        }
+        used = next;
+        end += 1;
+    }
+    start..end
+}
+
+/// Chooses a scroll start that keeps `active` inside the visible tab window.
+///
+/// When `active` is already visible, `start` is kept unchanged. When it lies
+/// left of the window, `active` becomes the first visible tab. When it lies
+/// right of the window, the window scrolls right far enough to show `active`,
+/// filling to the left while the tabs fit in `available`.
+pub fn scroll_start_to_show(
+    active: TabIndex,
+    widths: &[f32],
+    available: f32,
+    start: TabIndex,
+) -> TabIndex {
+    if widths.is_empty() {
+        return 0;
+    }
+    let active = active.min(widths.len() - 1);
+    let start = start.min(widths.len() - 1);
+    let visible = visible_tab_window(start, widths, available);
+    if active >= visible.start && active < visible.end {
+        return start;
+    }
+    if active < visible.start {
+        return active;
+    }
+    let mut new_start = active;
+    let mut used = widths[active].max(0.0);
+    while new_start > 0 {
+        let previous = widths[new_start - 1].max(0.0);
+        if used + previous > available {
+            break;
+        }
+        new_start -= 1;
+        used += previous;
+    }
+    new_start
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,5 +316,81 @@ mod tests {
         let mut empty = ClosePlan::new(&[]);
         assert!(empty.is_empty());
         assert_eq!(empty.next(), None);
+    }
+
+    #[test]
+    fn scroll_start_after_removal_shifts_only_when_a_left_tab_is_removed() {
+        // Removed before the visible start: the window shifts left with it.
+        assert_eq!(scroll_start_after_removal(3, 0), 2);
+        assert_eq!(scroll_start_after_removal(3, 2), 2);
+        // Removed at the visible start: the next tab takes the same slot.
+        assert_eq!(scroll_start_after_removal(3, 3), 3);
+        // Removed after the visible start: no shift.
+        assert_eq!(scroll_start_after_removal(3, 4), 3);
+        // Start of the strip and removing the only/last tab.
+        assert_eq!(scroll_start_after_removal(0, 0), 0);
+        assert_eq!(scroll_start_after_removal(1, 0), 0);
+        assert_eq!(scroll_start_after_removal(2, 0), 1);
+    }
+
+    #[test]
+    fn visible_tab_window_fits_tabs_from_start() {
+        let widths = [100.0, 120.0, 90.0, 150.0];
+        assert_eq!(visible_tab_window(0, &widths, 500.0), 0..4);
+        assert_eq!(visible_tab_window(0, &widths, 250.0), 0..2);
+        assert_eq!(visible_tab_window(0, &widths, 219.0), 0..1);
+        assert_eq!(visible_tab_window(1, &widths, 250.0), 1..3);
+        assert_eq!(visible_tab_window(2, &widths, 150.0), 2..3);
+        assert_eq!(visible_tab_window(3, &widths, 1000.0), 3..4);
+    }
+
+    #[test]
+    fn visible_tab_window_clamps_start_and_handles_degenerate_widths() {
+        let widths = [100.0, 100.0];
+        assert_eq!(visible_tab_window(9, &widths, 500.0), 1..2);
+        // A single tab is always shown even when it is wider than the space.
+        assert_eq!(visible_tab_window(0, &widths, 50.0), 0..1);
+        assert_eq!(visible_tab_window(0, &widths, 0.0), 0..1);
+        assert_eq!(visible_tab_window(0, &widths, -10.0), 0..1);
+        assert_eq!(visible_tab_window(0, &[], 100.0), 0..0);
+        assert_eq!(visible_tab_window(4, &[], 100.0), 0..0);
+    }
+
+    #[test]
+    fn scroll_start_to_show_keeps_visible_active_unchanged() {
+        let widths = [100.0, 100.0, 100.0, 100.0];
+        assert_eq!(scroll_start_to_show(1, &widths, 250.0, 0), 0);
+        assert_eq!(scroll_start_to_show(2, &widths, 250.0, 1), 1);
+    }
+
+    #[test]
+    fn scroll_start_to_show_moves_left_to_active() {
+        let widths = [100.0, 100.0, 100.0, 100.0];
+        assert_eq!(scroll_start_to_show(0, &widths, 250.0, 2), 0);
+        assert_eq!(scroll_start_to_show(1, &widths, 250.0, 3), 1);
+    }
+
+    #[test]
+    fn scroll_start_to_show_moves_right_and_fills_left_when_possible() {
+        let widths = [100.0, 100.0, 100.0, 100.0];
+        // Active 3 not visible from start 0 with 250: show 2..4 (both fit).
+        assert_eq!(scroll_start_to_show(3, &widths, 250.0, 0), 2);
+        // Active 2 not visible from start 0 with 150: only one tab fits.
+        assert_eq!(scroll_start_to_show(2, &widths, 150.0, 0), 2);
+        // Narrow window with uneven widths.
+        let uneven = [60.0, 130.0, 100.0, 60.0];
+        let start = scroll_start_to_show(3, &uneven, 160.0, 0);
+        let window = visible_tab_window(start, &uneven, 160.0);
+        assert!(window.contains(&3), "active tab must be visible");
+        assert_eq!(start, 2, "tab 3 plus tab 2 fits, tab 1 does not");
+    }
+
+    #[test]
+    fn scroll_start_to_show_handles_single_wide_and_empty_strips() {
+        let widths = [300.0, 120.0];
+        assert_eq!(scroll_start_to_show(0, &widths, 200.0, 0), 0);
+        assert_eq!(scroll_start_to_show(1, &widths, 200.0, 0), 1);
+        assert_eq!(scroll_start_to_show(0, &[], 200.0, 0), 0);
+        assert_eq!(scroll_start_to_show(5, &widths, 200.0, 0), 1);
     }
 }

@@ -16,6 +16,9 @@ impl AssetSource for Assets {
             "icons/win-restore.svg" => Some(include_bytes!("../assets/icons/win-restore.svg")),
             "icons/win-close.svg" => Some(include_bytes!("../assets/icons/win-close.svg")),
             "icons/check.svg" => Some(include_bytes!("../assets/icons/check.svg")),
+            "icons/plus.svg" => Some(include_bytes!("../assets/icons/plus.svg")),
+            "icons/chevron-left.svg" => Some(include_bytes!("../assets/icons/chevron-left.svg")),
+            "icons/chevron-right.svg" => Some(include_bytes!("../assets/icons/chevron-right.svg")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))

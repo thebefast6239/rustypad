@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use rustypad::cli::{RequestedTheme, parse_startup_args};
+use rustypad::cli::{RequestedTheme, is_uninstall_invocation, parse_startup_args};
 use rustypad::document::{CursorPosition, Document, cursor_position};
 use rustypad::file_io::{LineEnding, LoadedFile, TextEncoding};
 
@@ -104,8 +104,8 @@ fn rustyfiles_style_arguments_and_unicode_paths_are_parsed() {
     assert_eq!(options.theme, Some(RequestedTheme::Dark));
     assert_eq!(options.lang.as_deref(), Some("ru"));
     assert_eq!(
-        options.path,
-        Some(PathBuf::from(r"B:\Мои заметки\привет мир.txt"))
+        options.paths,
+        vec![PathBuf::from(r"B:\Мои заметки\привет мир.txt")]
     );
 }
 
@@ -121,5 +121,82 @@ fn unknown_rustyfiles_arguments_are_ignored_quietly() {
     ]));
     assert_eq!(options.theme, Some(RequestedTheme::Light));
     assert_eq!(options.lang.as_deref(), Some("en"));
-    assert_eq!(options.path, None);
+    assert!(options.paths.is_empty());
+}
+
+#[test]
+fn multiple_positional_paths_are_collected_in_order() {
+    let options = parse_startup_args(os(&["first.txt", "second.txt", "third.txt"]));
+    assert_eq!(
+        options.paths,
+        vec![
+            PathBuf::from("first.txt"),
+            PathBuf::from("second.txt"),
+            PathBuf::from("third.txt"),
+        ]
+    );
+    assert_eq!(options.theme, None);
+    assert_eq!(options.lang, None);
+}
+
+#[test]
+fn repeated_open_flags_append_paths_in_order() {
+    let options = parse_startup_args(os(&[
+        "--open",
+        "first.txt",
+        "--theme",
+        "light",
+        "--open=second.txt",
+        "--open",
+        r"B:\Мои заметки\третий файл.txt",
+    ]));
+    assert_eq!(options.theme, Some(RequestedTheme::Light));
+    assert_eq!(
+        options.paths,
+        vec![
+            PathBuf::from("first.txt"),
+            PathBuf::from("second.txt"),
+            PathBuf::from(r"B:\Мои заметки\третий файл.txt"),
+        ]
+    );
+}
+
+#[test]
+fn host_patch_style_arguments_open_the_unicode_path_after_double_dash() {
+    let options = parse_startup_args(os(&[
+        "--theme",
+        "dark",
+        "--lang",
+        "ru",
+        "--",
+        r"B:\Мои заметки\привет мир.txt",
+    ]));
+    assert_eq!(options.theme, Some(RequestedTheme::Dark));
+    assert_eq!(options.lang.as_deref(), Some("ru"));
+    assert_eq!(
+        options.paths,
+        vec![PathBuf::from(r"B:\Мои заметки\привет мир.txt")]
+    );
+}
+
+#[test]
+fn unknown_long_flag_consumes_its_value_before_paths() {
+    let options = parse_startup_args(os(&[
+        "--future-option",
+        "value",
+        "--theme",
+        "dark",
+        "notes.txt",
+    ]));
+    assert_eq!(options.theme, Some(RequestedTheme::Dark));
+    assert_eq!(options.paths, vec![PathBuf::from("notes.txt")]);
+}
+
+#[test]
+fn uninstall_invocation_requires_exactly_the_single_flag() {
+    assert!(is_uninstall_invocation(os(&["--uninstall"])));
+    assert!(!is_uninstall_invocation(os(&["--uninstall", "notes.txt"])));
+    assert!(!is_uninstall_invocation(os(&["--theme", "dark"])));
+    assert!(!is_uninstall_invocation(os(&[])));
+    assert!(!is_uninstall_invocation(os(&["--UNINSTALL"])));
 }

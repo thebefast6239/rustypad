@@ -1,4 +1,5 @@
-//! Rendering for the main window: title bar, editor, status bar, menus and dialogs.
+//! Rendering for the main window: title bar, tabs, editor, status bar, menus
+//! and dialogs.
 
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, FontWeight, IntoElement, MouseButton,
@@ -10,14 +11,129 @@ use gpui_component::input::Textarea;
 use crate::file_io::ConflictKind;
 use crate::i18n::{self, Key};
 use crate::theme::Palette;
+use crate::workspace;
 
 use super::{
     APP_NAME, BASE_EDITOR_SIZE, BASE_UI_SIZE, ButtonKind, CAPTION_BUTTON_WIDTH, DIALOG_CONTEXT,
     Dialog, Editor, MenuKind, MenuRow, ROOT_CONTEXT, RecoveryDialogError, STATUSBAR_HEIGHT,
-    TOPBAR_HEIGHT,
+    TOPBAR_HEIGHT, TabId,
 };
 
+const TABBAR_HEIGHT: f32 = 34.0;
+const TAB_LABEL_SIZE: f32 = 12.5;
+const TAB_MIN_WIDTH: f32 = 104.0;
+const TAB_MAX_WIDTH: f32 = 220.0;
+const TAB_CHROME_WIDTH: f32 = 62.0;
+const TAB_NEW_BUTTON_WIDTH: f32 = 32.0;
+const TAB_OVERFLOW_BUTTON_WIDTH: f32 = 28.0;
+
+struct TabStripLayout {
+    widths: Vec<f32>,
+    overflow: bool,
+    tab_viewport: f32,
+    start: usize,
+    end: usize,
+}
+
 impl Editor {
+    // ------------------------------------------------------------ tab strip layout
+
+    fn tab_widths(&self, window: &Window, p: &Palette) -> Vec<f32> {
+        let s = p.scale;
+        let font_size = px(TAB_LABEL_SIZE * s);
+        self.tabs
+            .iter()
+            .map(|tab| {
+                let label = self.tab_display_name(tab);
+                let label_width = measure_text(
+                    window,
+                    &label,
+                    &self.fonts.ui,
+                    font_size,
+                    FontWeight::MEDIUM,
+                );
+                (label_width + TAB_CHROME_WIDTH * s).clamp(TAB_MIN_WIDTH * s, TAB_MAX_WIDTH * s)
+            })
+            .collect()
+    }
+
+    fn tab_strip_layout(&self, window: &Window, p: &Palette) -> TabStripLayout {
+        let s = p.scale;
+        let widths = self.tab_widths(window, p);
+        let total: f32 = widths.iter().sum();
+        let viewport_width = f32::from(window.viewport_size().width);
+        let base_available = (viewport_width - TAB_NEW_BUTTON_WIDTH * s).max(0.0);
+        let overflow = total > base_available + 0.5;
+        let tab_viewport = if overflow {
+            (base_available - 2.0 * TAB_OVERFLOW_BUTTON_WIDTH * s).max(0.0)
+        } else {
+            base_available
+        };
+        let (start, end) = if overflow && !widths.is_empty() {
+            let clamped_start = self.tab_scroll_start.min(widths.len() - 1);
+            let range = workspace::visible_tab_window(clamped_start, &widths, tab_viewport);
+            (range.start, range.end)
+        } else {
+            (0, widths.len())
+        };
+        TabStripLayout {
+            widths,
+            overflow,
+            tab_viewport,
+            start,
+            end,
+        }
+    }
+
+    /// Adjusts the tab strip scroll window so the active tab is visible. Called
+    /// whenever the active tab changes (switch, new, open, close, cycle).
+    pub(super) fn ensure_active_tab_visible(&mut self, window: &Window) {
+        let Some(active_index) = self.tab_index(self.active) else {
+            return;
+        };
+        let p = self.palette();
+        let layout = self.tab_strip_layout(window, &p);
+        let start = if layout.overflow {
+            workspace::scroll_start_to_show(
+                active_index,
+                &layout.widths,
+                layout.tab_viewport,
+                layout.start,
+            )
+        } else {
+            0
+        };
+        self.tab_scroll_start = start;
+    }
+
+    fn scroll_tabs(&mut self, delta: i32, window: &Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        let p = self.palette();
+        let layout = self.tab_strip_layout(window, &p);
+        if !layout.overflow {
+            return;
+        }
+        let next = if delta < 0 {
+            if layout.start == 0 {
+                return;
+            }
+            layout.start - 1
+        } else {
+            if layout.end >= self.tabs.len() {
+                return;
+            }
+            (layout.start + 1).min(self.tabs.len().saturating_sub(1))
+        };
+        if next != self.tab_scroll_start {
+            self.tab_scroll_start = next;
+            cx.notify();
+        }
+    }
+
+    // ------------------------------------------------------------ title bar
+
     fn title_layout(&self, window: &Window, p: &Palette) -> TitleLayout {
         let s = p.scale;
         let font_size = px(BASE_UI_SIZE * s);
@@ -115,7 +231,8 @@ impl Editor {
             left = left.child(button);
         }
 
-        let title_text = self.document_display_name();
+        let title_text = self.active_display_name();
+        let active_modified = self.active_tab().is_some_and(|tab| tab.modified);
         let drag = div()
             .id("title-drag")
             .flex_1()
@@ -126,7 +243,7 @@ impl Editor {
             .justify_center()
             .gap(px(7.0 * s))
             .window_control_area(WindowControlArea::Drag)
-            .when(self.modified, |style| {
+            .when(active_modified, |style| {
                 style.child(
                     div()
                         .size(px(7.0 * s))
@@ -224,29 +341,308 @@ impl Editor {
             .into_any_element()
     }
 
+    // ------------------------------------------------------------ tab strip
+
+    fn tab_scroll_button(
+        id: &'static str,
+        icon: &'static str,
+        enabled: bool,
+        delta: i32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = p.scale;
+        let color = if enabled {
+            p.text_secondary
+        } else {
+            p.text_tertiary
+        };
+        let mut button = div()
+            .id(id)
+            .w(px(TAB_OVERFLOW_BUTTON_WIDTH * s))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .child(svg().path(icon).size(px(12.0 * s)).text_color(color));
+        if enabled {
+            button = button
+                .cursor_pointer()
+                .hover(move |style| style.bg(p.hover))
+                .active(move |style| style.bg(p.pressed))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.scroll_tabs(delta, window, cx);
+                    }),
+                );
+        }
+        button.into_any_element()
+    }
+
+    fn render_tab(
+        id: TabId,
+        active: bool,
+        modified: bool,
+        label: String,
+        width: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = p.scale;
+        let mut tab = div()
+            .id(("tab", id.0))
+            .group("tab")
+            .relative()
+            .w(px(width))
+            .h_full()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .pl(px(12.0 * s))
+            .pr(px(4.0 * s))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.tab_clicked(id, window, cx);
+                }),
+            );
+
+        if active {
+            tab = tab.bg(p.content_bg()).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.0 * s))
+                    .bg(p.accent),
+            );
+        } else {
+            tab = tab
+                .hover(move |style| style.bg(p.hover))
+                .active(move |style| style.bg(p.pressed));
+        }
+
+        let mut label_el = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(TAB_LABEL_SIZE * s))
+            .child(label);
+        if active {
+            label_el = label_el.text_color(p.text).font_weight(FontWeight::MEDIUM);
+        } else {
+            label_el = label_el
+                .text_color(p.text_secondary)
+                .group_hover("tab", move |style| style.text_color(p.text));
+        }
+
+        let dot = div()
+            .w(px(8.0 * s))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .mr(px(6.0 * s))
+            .when(modified, |style| {
+                style.child(div().size(px(6.0 * s)).rounded_full().bg(p.accent))
+            });
+
+        let close_icon_color = if active {
+            p.text_secondary
+        } else {
+            p.text_tertiary
+        };
+        let close = div()
+            .id(("tab-close", id.0))
+            .group("tab-close")
+            .w(px(28.0 * s))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .ml(px(4.0 * s))
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.close_hover))
+            .active(move |style| style.bg(p.close_pressed))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if this.can_use_document_actions() {
+                        this.close_tab(id, window, cx);
+                    }
+                }),
+            )
+            .child(
+                svg()
+                    .path("icons/win-close.svg")
+                    .size(px(10.0 * s))
+                    .text_color(close_icon_color)
+                    .group_hover("tab-close", move |style| style.text_color(p.close_text)),
+            );
+
+        tab.child(dot)
+            .child(label_el)
+            .child(close)
+            .into_any_element()
+    }
+
+    fn render_tab_strip(
+        &mut self,
+        window: &Window,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = p.scale;
+        let layout = self.tab_strip_layout(window, &p);
+        if self.tab_scroll_start != layout.start {
+            self.tab_scroll_start = layout.start;
+        }
+
+        let mut strip = div()
+            .id("tab-strip")
+            .w_full()
+            .h(px(TABBAR_HEIGHT * s))
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .bg(p.window_bg())
+            .border_b_1()
+            .border_color(p.border);
+
+        if layout.overflow {
+            strip = strip.child(Self::tab_scroll_button(
+                "tabs-scroll-left",
+                "icons/chevron-left.svg",
+                layout.start > 0,
+                -1,
+                p,
+                cx,
+            ));
+        }
+
+        let mut tabs_row = div()
+            .id("tab-viewport")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .overflow_hidden();
+        for index in layout.start..layout.end {
+            let Some(tab) = self.tabs.get(index) else {
+                continue;
+            };
+            let id = tab.id;
+            let active = id == self.active;
+            let modified = tab.modified;
+            let label = self.tab_display_name(tab);
+            let width = layout
+                .widths
+                .get(index)
+                .copied()
+                .unwrap_or(TAB_MIN_WIDTH * s);
+            tabs_row = tabs_row.child(Self::render_tab(id, active, modified, label, width, p, cx));
+        }
+        strip = strip.child(tabs_row);
+
+        if layout.overflow {
+            strip = strip.child(Self::tab_scroll_button(
+                "tabs-scroll-right",
+                "icons/chevron-right.svg",
+                layout.end < self.tabs.len(),
+                1,
+                p,
+                cx,
+            ));
+        }
+
+        let plus = div()
+            .id("tabs-new-tab")
+            .group("tab-new")
+            .w(px(TAB_NEW_BUTTON_WIDTH * s))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.hover))
+            .active(move |style| style.bg(p.pressed))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    if this.can_use_document_actions() {
+                        this.new_document(window, cx);
+                    }
+                }),
+            )
+            .child(
+                svg()
+                    .path("icons/plus.svg")
+                    .size(px(12.0 * s))
+                    .text_color(p.text_secondary)
+                    .group_hover("tab-new", move |style| style.text_color(p.text)),
+            );
+        strip = strip.child(plus);
+
+        strip.into_any_element()
+    }
+
+    // ------------------------------------------------------------ status bar
+
     fn render_statusbar(&self, p: Palette, cx: &App) -> AnyElement {
         let s = p.scale;
         let l = self.language;
-        let path_label = self.document.path.as_ref().map_or_else(
+        let active_tab = self.active_tab();
+        let path_label = active_tab.map_or_else(
             || i18n::text(l, Key::NewDocument).to_string(),
-            |path| path.display().to_string(),
+            |tab| {
+                tab.document.path.as_ref().map_or_else(
+                    || i18n::text(l, Key::NewDocument).to_string(),
+                    |path| path.display().to_string(),
+                )
+            },
         );
-        let position = self.editor.read(cx).cursor_position();
-        let cursor_label = i18n::cursor_label(
-            l,
-            position.line as usize + 1,
-            position.character as usize + 1,
-        );
-        let (state_label, state_color) = if self.modified {
+        let modified = active_tab.is_some_and(|tab| tab.modified);
+        let cursor_label = active_tab
+            .map(|tab| {
+                let position = tab.editor.read(cx).cursor_position();
+                i18n::cursor_label(
+                    l,
+                    position.line as usize + 1,
+                    position.character as usize + 1,
+                )
+            })
+            .unwrap_or_default();
+        let encoding_label = active_tab
+            .map(|tab| tab.document.encoding.label())
+            .unwrap_or_default();
+        let line_ending_label = active_tab
+            .map(|tab| tab.document.line_ending.label())
+            .unwrap_or_default();
+        let (state_label, state_color) = if modified {
             (i18n::text(l, Key::StateModified), p.accent)
-        } else if self.document.path.is_some() {
+        } else if active_tab.is_some_and(|tab| tab.document.path.is_some()) {
             (i18n::text(l, Key::StateSaved), p.text_secondary)
         } else {
             (i18n::text(l, Key::StateClean), p.text_secondary)
         };
-        let recovery_label = if self.modified && self.recovery.write_failed {
+        let recovery_label = if modified && active_tab.is_some_and(|tab| tab.recovery.write_failed)
+        {
             Some(i18n::text(l, Key::RecoveryStatusFailed))
-        } else if self.recovery.cleanup_failed || self.recovery.stale_cleanup_failed {
+        } else if self.recovery_cleanup_warning() {
             Some(i18n::text(l, Key::RecoveryCleanupFailed))
         } else {
             None
@@ -284,17 +680,9 @@ impl Editor {
             )
             .child(div().whitespace_nowrap().child(cursor_label))
             .child(separator())
-            .child(
-                div()
-                    .whitespace_nowrap()
-                    .child(self.document.encoding.label()),
-            )
+            .child(div().whitespace_nowrap().child(encoding_label))
             .child(separator())
-            .child(
-                div()
-                    .whitespace_nowrap()
-                    .child(self.document.line_ending.label()),
-            )
+            .child(div().whitespace_nowrap().child(line_ending_label))
             .child(separator());
         if let Some(label) = recovery_label {
             bar = bar
@@ -305,7 +693,7 @@ impl Editor {
             div()
                 .whitespace_nowrap()
                 .text_color(state_color)
-                .when(self.modified, |style| style.font_weight(FontWeight::MEDIUM))
+                .when(modified, |style| style.font_weight(FontWeight::MEDIUM))
                 .child(state_label),
         )
         .into_any_element()
@@ -313,16 +701,17 @@ impl Editor {
 
     fn render_editor(&self, p: Palette) -> AnyElement {
         let s = p.scale;
-        div()
+        let mut host = div()
             .id("editor-host")
             .flex_1()
             .min_h_0()
             .w_full()
             .relative()
             .overflow_hidden()
-            .bg(p.content_bg())
-            .child(
-                Textarea::new(&self.editor)
+            .bg(p.content_bg());
+        if let Some(tab) = self.active_tab() {
+            host = host.child(
+                Textarea::new(&tab.editor)
                     .appearance(false)
                     .bordered(false)
                     .size_full()
@@ -331,8 +720,9 @@ impl Editor {
                     .line_height(relative(1.55))
                     .px(px(8.0 * s))
                     .py(px(6.0 * s)),
-            )
-            .into_any_element()
+            );
+        }
+        host.into_any_element()
     }
 
     fn render_menu_overlay(
@@ -477,8 +867,14 @@ impl Editor {
             Option<&'static str>,
             AnyElement,
         ) = match dialog {
-            Dialog::Unsaved { action } => {
-                let name = self.document_display_name();
+            Dialog::Unsaved { step } => {
+                let name = self
+                    .tab(step.tab)
+                    .map(|tab| self.tab_display_name(tab))
+                    .unwrap_or_else(|| i18n::text(l, Key::Untitled).to_string());
+                let recovery_failed = self
+                    .tab(step.tab)
+                    .is_some_and(|tab| tab.recovery.write_failed);
                 let cancel = btn(
                     "dialog-unsaved-cancel",
                     Key::ButtonCancel,
@@ -487,22 +883,22 @@ impl Editor {
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.cancel_dialog(window, cx);
                 }));
-                let discard_action = action.clone();
+                let discard_step = step.clone();
                 let discard = btn(
                     "dialog-unsaved-discard",
                     Key::ButtonDontSave,
                     ButtonKind::Secondary,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.unsaved_discard(discard_action.clone(), window, cx);
+                    this.unsaved_discard(discard_step.clone(), window, cx);
                 }));
                 let save = btn("dialog-unsaved-save", Key::ButtonSave, ButtonKind::Primary)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.unsaved_save(action.clone(), window, cx);
+                        this.unsaved_save(step.clone(), window, cx);
                     }));
                 (
                     i18n::unsaved_title(l, &name),
-                    i18n::unsaved_message(l, self.recovery.write_failed),
+                    i18n::unsaved_message(l, recovery_failed),
                     None,
                     dialog_buttons(vec![
                         cancel.into_any_element(),
@@ -512,6 +908,7 @@ impl Editor {
                 )
             }
             Dialog::Conflict {
+                tab,
                 path,
                 kind,
                 continuation,
@@ -544,6 +941,7 @@ impl Editor {
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
                             this.conflict_reload(
+                                tab,
                                 reload_path.clone(),
                                 reload_continuation.clone(),
                                 window,
@@ -588,6 +986,7 @@ impl Editor {
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
                             this.conflict_overwrite(
+                                tab,
                                 overwrite_path.clone(),
                                 overwrite_continuation.clone(),
                                 window,
@@ -639,7 +1038,7 @@ impl Editor {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.restore_recovered(record_for_restore.clone(), window, cx);
                 }));
-                let error_note = self.recovery.offered_error.map(|error| match error {
+                let error_note = self.recovery_offered_error.map(|error| match error {
                     RecoveryDialogError::RestoreFailed => i18n::text(l, Key::RecoveryRestoreFailed),
                     RecoveryDialogError::DiscardFailed => i18n::text(l, Key::RecoveryDiscardFailed),
                 });
@@ -800,11 +1199,15 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_open_document))
             .on_action(cx.listener(Self::on_save_document))
             .on_action(cx.listener(Self::on_save_document_as))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_previous_tab))
+            .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::dialog_confirm))
             .on_action(cx.listener(Self::dialog_cancel))
             .on_action(cx.listener(Self::on_dismiss_menu))
             .child(self.render_titlebar(window, p, &layout, cx))
+            .child(self.render_tab_strip(window, p, cx))
             .child(self.render_editor(p))
             .child(self.render_statusbar(p, cx));
 
