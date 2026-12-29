@@ -4,10 +4,10 @@
 use std::sync::atomic::Ordering;
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Entity, Focusable as _, FontWeight,
-    Hsla, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, Stateful, Styled,
-    TextAlign, TextRun, Window, WindowControlArea, canvas, div, font, point, prelude::*, px,
-    relative, rgb, svg,
+    AccessibleAction, AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Entity,
+    Focusable as _, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, Render, Role, SharedString, Stateful, Styled, TextAlign, TextRun, Toggled, Window,
+    WindowControlArea, canvas, div, font, point, prelude::*, px, relative, rgb, svg,
 };
 use gpui_component::input::{Input, RopeExt as _, Textarea, TextareaState};
 
@@ -22,9 +22,10 @@ use crate::workspace;
 use super::{
     APP_NAME, BASE_UI_SIZE, ButtonKind, CAPTION_BUTTON_WIDTH, DIALOG_CONTEXT, Dialog, Editor,
     EncodingMode, FIND_CONTEXT, FIND_CONTROLS_CONTEXT, FONT_LIST_VISIBLE_ROWS, FindControl,
-    MenuKind, MenuRow, RECOVERY_MANAGER_VISIBLE_ROWS, ROOT_CONTEXT, RecoveryDialogError,
-    STATUSBAR_HEIGHT, TOPBAR_HEIGHT, Tab, TabId, TabLoad, error_file_label, find_control_enabled,
-    find_control_index, recovery_snapshot_name, recovery_window_start,
+    FontControl, MENU_CONTEXT, MenuKind, MenuRow, RECOVERY_MANAGER_VISIBLE_ROWS, ROOT_CONTEXT,
+    RecoveryControl, RecoveryDialogError, STATUSBAR_HEIGHT, TOPBAR_HEIGHT, Tab, TabId, TabLoad,
+    error_file_label, find_control_enabled, find_control_index, font_control_enabled,
+    recovery_snapshot_name, recovery_window_start,
 };
 
 const TABBAR_HEIGHT: f32 = 34.0;
@@ -43,6 +44,18 @@ struct TabStripLayout {
     tab_viewport: f32,
     start: usize,
     end: usize,
+}
+
+/// Per-tab render inputs for one visible tab in the strip.
+struct TabRenderSpec {
+    id: TabId,
+    active: bool,
+    modified: bool,
+    label: String,
+    width: f32,
+    position: usize,
+    size: usize,
+    close_label: &'static str,
 }
 
 impl Editor {
@@ -212,12 +225,21 @@ impl Editor {
                     .child(APP_NAME),
             );
 
-        let mut left = div().flex().items_center().h_full().child(brand);
+        let mut menu_bar = div()
+            .id("menubar")
+            .role(Role::MenuBar)
+            .aria_label(i18n::text(self.language, Key::A11yMenuBar))
+            .flex()
+            .items_center()
+            .h_full();
         for (index, kind) in MenuKind::ALL.iter().enumerate() {
             let kind = *kind;
             let is_open = self.open_menu == Some(kind);
             let mut button = div()
                 .id(("menu-button", index))
+                .role(Role::MenuItem)
+                .aria_label(kind.label(self.language))
+                .aria_expanded(is_open)
                 .w(px(layout.menu_widths[index]))
                 .h_full()
                 .flex()
@@ -227,6 +249,9 @@ impl Editor {
                 .text_size(px(BASE_UI_SIZE * s))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_open { p.text } else { p.text_secondary })
+                .when(kind == MenuKind::File, |style| {
+                    style.aria_keyshortcuts("F10")
+                })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.toggle_menu(kind, window, cx);
                 }))
@@ -238,8 +263,14 @@ impl Editor {
                     .hover(move |style| style.bg(p.hover).text_color(p.text))
                     .active(move |style| style.bg(p.pressed));
             }
-            left = left.child(button);
+            menu_bar = menu_bar.child(button);
         }
+        let left = div()
+            .flex()
+            .items_center()
+            .h_full()
+            .child(brand)
+            .child(menu_bar);
 
         let title_text = self.active_display_name();
         let active_modified = self.active_tab().is_some_and(|tab| tab.modified);
@@ -356,6 +387,7 @@ impl Editor {
     fn tab_scroll_button(
         id: &'static str,
         icon: &'static str,
+        label: &'static str,
         enabled: bool,
         delta: i32,
         p: Palette,
@@ -369,6 +401,8 @@ impl Editor {
         };
         let mut button = div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label)
             .w(px(TAB_OVERFLOW_BUTTON_WIDTH * s))
             .h_full()
             .flex()
@@ -377,7 +411,11 @@ impl Editor {
             .flex_shrink_0()
             .child(svg().path(icon).size(px(12.0 * s)).text_color(color));
         if enabled {
+            let weak = cx.entity().downgrade();
             button = button
+                .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.scroll_tabs(delta, window, cx));
+                })
                 .cursor_pointer()
                 .hover(move |style| style.bg(p.hover))
                 .active(move |style| style.bg(p.pressed))
@@ -392,20 +430,29 @@ impl Editor {
         button.into_any_element()
     }
 
-    fn render_tab(
-        id: TabId,
-        active: bool,
-        modified: bool,
-        label: String,
-        width: f32,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_tab(spec: TabRenderSpec, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let TabRenderSpec {
+            id,
+            active,
+            modified,
+            label,
+            width,
+            position,
+            size,
+            close_label,
+        } = spec;
         let s = p.scale;
+        let tab_label = label.clone();
+        let weak = cx.entity().downgrade();
         let mut tab = div()
             .id(("tab", id.0))
             .group("tab")
             .relative()
+            .role(Role::Tab)
+            .aria_label(tab_label.clone())
+            .aria_selected(active)
+            .aria_position_in_set(position)
+            .aria_size_of_set(size)
             .w(px(width))
             .h_full()
             .flex()
@@ -414,6 +461,9 @@ impl Editor {
             .pl(px(12.0 * s))
             .pr(px(4.0 * s))
             .cursor_pointer()
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| this.tab_clicked(id, window, cx));
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -471,9 +521,13 @@ impl Editor {
         } else {
             p.text_tertiary
         };
+        let close_weak = cx.entity().downgrade();
         let close = div()
             .id(("tab-close", id.0))
             .group("tab-close")
+            .role(Role::Button)
+            .aria_label(close_label)
+            .aria_description(tab_label)
             .w(px(28.0 * s))
             .h_full()
             .flex()
@@ -484,6 +538,13 @@ impl Editor {
             .cursor_pointer()
             .hover(move |style| style.bg(p.close_hover))
             .active(move |style| style.bg(p.close_pressed))
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                let _ = close_weak.update(cx, |this, cx| {
+                    if this.can_use_document_actions() {
+                        this.close_tab(id, window, cx);
+                    }
+                });
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -514,6 +575,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = p.scale;
+        let l = self.language;
         let layout = self.tab_strip_layout(window, &p);
         if self.tab_scroll_start != layout.start {
             self.tab_scroll_start = layout.start;
@@ -534,6 +596,7 @@ impl Editor {
             strip = strip.child(Self::tab_scroll_button(
                 "tabs-scroll-left",
                 "icons/chevron-left.svg",
+                i18n::text(l, Key::A11yScrollTabsLeft),
                 layout.start > 0,
                 -1,
                 p,
@@ -543,12 +606,16 @@ impl Editor {
 
         let mut tabs_row = div()
             .id("tab-viewport")
+            .role(Role::TabList)
+            .aria_label(i18n::text(l, Key::A11yTabs))
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .items_center()
             .overflow_hidden();
+        let tab_count = self.tabs.len();
+        let close_label = i18n::text(l, Key::A11yCloseTab);
         for index in layout.start..layout.end {
             let Some(tab) = self.tabs.get(index) else {
                 continue;
@@ -562,7 +629,20 @@ impl Editor {
                 .get(index)
                 .copied()
                 .unwrap_or(TAB_MIN_WIDTH * s);
-            tabs_row = tabs_row.child(Self::render_tab(id, active, modified, label, width, p, cx));
+            tabs_row = tabs_row.child(Self::render_tab(
+                TabRenderSpec {
+                    id,
+                    active,
+                    modified,
+                    label,
+                    width,
+                    position: index + 1,
+                    size: tab_count,
+                    close_label,
+                },
+                p,
+                cx,
+            ));
         }
         strip = strip.child(tabs_row);
 
@@ -570,6 +650,7 @@ impl Editor {
             strip = strip.child(Self::tab_scroll_button(
                 "tabs-scroll-right",
                 "icons/chevron-right.svg",
+                i18n::text(l, Key::A11yScrollTabsRight),
                 layout.end < self.tabs.len(),
                 1,
                 p,
@@ -577,9 +658,12 @@ impl Editor {
             ));
         }
 
+        let new_tab_weak = cx.entity().downgrade();
         let plus = div()
             .id("tabs-new-tab")
             .group("tab-new")
+            .role(Role::Button)
+            .aria_label(i18n::text(l, Key::A11yNewTab))
             .w(px(TAB_NEW_BUTTON_WIDTH * s))
             .h_full()
             .flex()
@@ -589,6 +673,13 @@ impl Editor {
             .cursor_pointer()
             .hover(move |style| style.bg(p.hover))
             .active(move |style| style.bg(p.pressed))
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                let _ = new_tab_weak.update(cx, |this, cx| {
+                    if this.can_use_document_actions() {
+                        this.new_document(window, cx);
+                    }
+                });
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -613,16 +704,23 @@ impl Editor {
     // ------------------------------------------------------------ session notice
 
     /// Dismissible notice strip shown below the tab strip when some session
-    /// files could not be reopened at startup. It never steals focus; clicking
-    /// the close hit target hides it for this run.
+    /// files could not be reopened at startup. It never steals focus and is
+    /// deliberately not a Tab stop: keyboard users dismiss it with Escape
+    /// (root escape precedence clears the notice first when nothing above it is
+    /// open), while the close button exposes a Button role, label and an
+    /// AccessKit Click action (its `on_click` listener also serves synthetic
+    /// mouse clicks and keeps pointer dismissal working).
     fn render_session_notice(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let s = p.scale;
         let Some(notice) = self.session_notice.as_ref() else {
             return div().into_any_element();
         };
         let text = notice.text(self.language);
+        let notice_label = text.clone();
         div()
             .id("session-notice")
+            .role(Role::Status)
+            .aria_label(notice_label)
             .w_full()
             .h(px(32.0 * s))
             .flex()
@@ -648,6 +746,8 @@ impl Editor {
                 div()
                     .id("session-notice-close")
                     .group("session-notice-close")
+                    .role(Role::Button)
+                    .aria_label(i18n::text(self.language, Key::A11yDismissNotice))
                     .size(px(24.0 * s))
                     .flex()
                     .items_center()
@@ -657,14 +757,11 @@ impl Editor {
                     .cursor_pointer()
                     .hover(move |style| style.bg(p.close_hover))
                     .active(move |style| style.bg(p.close_pressed))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _window, cx| {
-                            cx.stop_propagation();
-                            this.session_notice = None;
-                            cx.notify();
-                        }),
-                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.session_notice = None;
+                        cx.notify();
+                    }))
                     .child(
                         svg()
                             .path("icons/win-close.svg")
@@ -787,6 +884,7 @@ impl Editor {
         let wrap_forced_off =
             active_tab.is_some_and(|tab| self.settings.word_wrap && tab.wrap_forced_off);
 
+        let status_weak = cx.entity().downgrade();
         let mut bar = div()
             .id("statusbar")
             .w_full()
@@ -815,6 +913,9 @@ impl Editor {
             .child(
                 div()
                     .id("status-encoding")
+                    .role(Role::Button)
+                    .aria_label(encoding_label)
+                    .aria_description(i18n::text(l, Key::A11yChangeEncoding))
                     .h_full()
                     .px(px(6.0 * s))
                     .rounded(px(4.0 * s))
@@ -826,6 +927,11 @@ impl Editor {
                     .text_color(p.text_secondary)
                     .hover(move |style| style.bg(p.hover).text_color(p.text))
                     .active(move |style| style.bg(p.pressed).text_color(p.text))
+                    .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                        let _ = status_weak.update(cx, |this, cx| {
+                            this.status_encoding_clicked(window, cx);
+                        });
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -909,9 +1015,18 @@ impl Editor {
             );
         if load.total > 0 {
             let fraction = (done as f32 / load.total as f32).clamp(0.0, 1.0);
+            let progress_text = i18n::loading_progress(l, done, load.total);
             panel = panel
                 .child(
                     div()
+                        .id("loading-progress")
+                        .role(Role::ProgressIndicator)
+                        .aria_label(i18n::loading_title(l, &name))
+                        .aria_numeric_value(done as f64)
+                        .aria_min_numeric_value(0.0)
+                        .aria_max_numeric_value(load.total as f64)
+                        .aria_numeric_value_step(1.0)
+                        .aria_value(progress_text.clone())
                         .w(px(240.0 * s))
                         .h(px(4.0 * s))
                         .rounded_full()
@@ -929,11 +1044,14 @@ impl Editor {
                     div()
                         .text_size(px(11.5 * s))
                         .text_color(p.text_tertiary)
-                        .child(i18n::loading_progress(l, done, load.total)),
+                        .child(progress_text),
                 );
         } else {
             panel = panel.child(
                 div()
+                    .id("loading-reading")
+                    .role(Role::Status)
+                    .aria_label(i18n::text(l, Key::LoadingReading))
                     .text_size(px(11.5 * s))
                     .text_color(p.text_tertiary)
                     .child(i18n::text(l, Key::LoadingReading)),
@@ -972,9 +1090,14 @@ impl Editor {
             } else {
                 let editor_px =
                     fonts::editor_px(self.settings.editor_font_size, self.appearance.text_percent);
+                // Accessibility label is the tab's display name only; document
+                // text never appears in labels.
+                let tab_label = self.tab_display_name(tab);
                 let textarea = Textarea::new(&tab.editor)
                     .appearance(false)
                     .bordered(false)
+                    .aria_label(tab_label)
+                    .accessibility_id("editor.text")
                     .font_family(self.fonts.editor.clone())
                     .text_size(px(editor_px))
                     .line_height(relative(1.55))
@@ -1106,6 +1229,8 @@ impl Editor {
             .appearance(true)
             .bordered(true)
             .cleanable(false)
+            .aria_label(i18n::text(l, Key::Find))
+            .accessibility_id("find.query")
             .h(px(28.0 * s))
             .px(px(8.0 * s))
             .py(px(0.0))
@@ -1132,12 +1257,18 @@ impl Editor {
                     .child(query_input),
             )
             .child(
+                // The counter is a Status node while it has text. GPUI 0.3.0
+                // has no aria_live, so changes are not live-announced.
                 div()
+                    .id("find-counter")
                     .flex_shrink_0()
                     .min_w(px(86.0 * s))
                     .text_size(px(11.5 * s))
                     .text_color(p.text_secondary)
                     .whitespace_nowrap()
+                    .when(!counter_text.is_empty(), |style| {
+                        style.role(Role::Status).aria_label(counter_text.clone())
+                    })
                     .child(counter_text),
             )
             .child(find_toggle_button(
@@ -1173,6 +1304,7 @@ impl Editor {
             .child(find_icon_button(
                 "find-prev",
                 "icons/chevron-up.svg",
+                i18n::text(l, Key::ItemFindPrevious),
                 FindIconStyle {
                     enabled: prev_enabled,
                     close: false,
@@ -1191,6 +1323,7 @@ impl Editor {
             .child(find_icon_button(
                 "find-next",
                 "icons/chevron-down.svg",
+                i18n::text(l, Key::ItemFindNext),
                 FindIconStyle {
                     enabled: next_enabled,
                     close: false,
@@ -1209,6 +1342,7 @@ impl Editor {
             .child(find_icon_button(
                 "find-close",
                 "icons/win-close.svg",
+                i18n::text(l, Key::A11yCloseFind),
                 FindIconStyle {
                     enabled: true,
                     close: true,
@@ -1252,6 +1386,8 @@ impl Editor {
                 .appearance(true)
                 .bordered(true)
                 .cleanable(false)
+                .aria_label(i18n::text(l, Key::FindReplace))
+                .accessibility_id("find.replace")
                 .h(px(28.0 * s))
                 .px(px(8.0 * s))
                 .py(px(0.0))
@@ -1345,6 +1481,11 @@ impl Editor {
         let max_height = (viewport_height - popup_top - 8.0 * s).max(120.0 * s);
         let mut popup = div()
             .id("menu-popup")
+            .key_context(MENU_CONTEXT)
+            .track_focus(&self.menu_focus)
+            .track_scroll(&self.menu_scroll)
+            .role(Role::Menu)
+            .aria_label(kind.label(self.language))
             .absolute()
             .top(px(popup_top))
             .left(px(layout.menu_lefts[kind.index()]))
@@ -1404,8 +1545,13 @@ impl Editor {
                     checked,
                     disabled,
                 } => {
+                    let highlighted = !disabled && self.menu_highlight == Some(index);
                     let mut item = div()
                         .id(("menu-item", index))
+                        .relative()
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .aria_selected(highlighted)
                         .flex_shrink_0()
                         .h(px(30.0 * s))
                         .mx(px(4.0 * s))
@@ -1414,9 +1560,31 @@ impl Editor {
                         .flex()
                         .items_center()
                         .gap(px(6.0 * s));
+                    if checkable {
+                        item = item.aria_toggled(if checked {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        });
+                    }
+                    if highlighted {
+                        // Keyboard highlight: hover background plus a 2 px
+                        // accent bar, and report it as the popup's active
+                        // descendant (the popup owns focused role Menu + id).
+                        item = item.aria_active_descendant().bg(p.hover).child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(px(2.0 * s))
+                                .bg(p.accent),
+                        );
+                    }
                     if disabled {
                         // Missing recent entries (and any future disabled row):
-                        // tertiary text, no hover, pressed or click handlers.
+                        // tertiary text, no hover, pressed, click or a11y
+                        // action handlers.
                         item = item.text_color(p.text_tertiary);
                     } else {
                         item = item
@@ -1794,10 +1962,17 @@ impl Editor {
         };
 
         let is_about = matches!(self.dialog, Some(Dialog::About));
+        let description = match error_note {
+            Some(note) => format!("{message}\n{note}"),
+            None => message.clone(),
+        };
         let mut card = div()
             .id("dialog-card")
             .key_context(DIALOG_CONTEXT)
             .track_focus(&self.dialog_focus)
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .aria_description(description)
             .occlude()
             .w(px((if is_about { 440.0 } else { 520.0 }) * s))
             .bg(p.card_bg())
@@ -1907,11 +2082,34 @@ impl Editor {
             state.entries.len(),
             visible_rows,
         );
+        let dialog_active = self.dialog_focus.is_focused(window);
+        let title = i18n::text(l, Key::RecoveryManagerTitle);
+        let intro = i18n::text(l, Key::RecoveryManagerIntro);
+        let description = match state.error {
+            Some(error_key) => format!("{intro}\n{}", i18n::text(l, error_key)),
+            None => intro.to_string(),
+        };
 
         let mut card = div()
             .id("dialog-card")
             .key_context(DIALOG_CONTEXT)
             .track_focus(&self.dialog_focus)
+            .role(Role::Dialog)
+            .aria_label(title)
+            .aria_description(description)
+            // Space activates the focused manager control only while the card
+            // itself holds real focus and no modifiers are pressed. It is not
+            // bound globally so text fields in other dialogs keep typing spaces.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified()
+                    || event.keystroke.key != "space"
+                    || !this.dialog_focus.is_focused(window)
+                {
+                    return;
+                }
+                cx.stop_propagation();
+                this.activate_recovery_focus(window, cx);
+            }))
             .occlude()
             .w(px(600.0 * s))
             .max_h(px((viewport_height - 56.0 * s).max(240.0 * s)))
@@ -1938,7 +2136,7 @@ impl Editor {
                     .text_size(px(16.0 * s))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .child(i18n::text(l, Key::RecoveryManagerTitle)),
+                    .child(title),
             )
             .child(
                 div()
@@ -1947,7 +2145,7 @@ impl Editor {
                     .text_size(px(12.0 * s))
                     .line_height(relative(1.5))
                     .text_color(p.text_secondary)
-                    .child(i18n::text(l, Key::RecoveryManagerIntro)),
+                    .child(intro),
             );
         if let Some(error_key) = state.error {
             card = card.child(
@@ -1963,6 +2161,8 @@ impl Editor {
 
         let mut list = div()
             .id("recovery-manager-list")
+            .role(Role::ListBox)
+            .aria_label(title)
             .w_full()
             .h(px(list_units * s))
             .flex()
@@ -2010,9 +2210,16 @@ impl Editor {
                 let name = recovery_snapshot_name(l, entry.record.original_path.as_deref());
                 let path_text = entry.record.original_path.clone().unwrap_or_default();
                 let when = i18n::format_snapshot_time_ms(l, entry.record.saved_at_ms);
+                let row_label = format!("{name}, {when}");
+                let button_description = row_label.clone();
                 let mut row = div()
                     .id(("recovery-row", index as u64))
                     .relative()
+                    .role(Role::ListBoxOption)
+                    .aria_label(row_label)
+                    .aria_selected(selected)
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(state.entries.len())
                     .w_full()
                     .min_h(px(58.0 * s))
                     .flex_shrink_0()
@@ -2022,12 +2229,17 @@ impl Editor {
                     .px(px(12.0 * s))
                     .py(px(6.0 * s))
                     .border_b_1()
-                    .border_color(p.divider)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        cx.stop_propagation();
-                        this.select_recovery_entry(index, cx);
-                    }));
+                    .border_color(p.divider);
+                if !live {
+                    // Only dead-owner rows are selectable; live rows stay
+                    // passive without pointer cursor or click handlers.
+                    row = row.cursor_pointer().on_click(cx.listener(
+                        move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.select_recovery_entry(index, cx);
+                        },
+                    ));
+                }
                 if selected {
                     row = row.bg(p.hover).child(
                         div()
@@ -2106,33 +2318,47 @@ impl Editor {
                         .child(when),
                 );
 
+                let restore_ring = selected
+                    && dialog_active
+                    && state.focus == Some(RecoveryControl::Restore)
+                    && !live;
                 let restore = small_dialog_button(
                     ("recovery-restore", index as u64),
                     i18n::text(l, Key::ButtonRestore),
                     !live,
                     p,
-                );
+                )
+                .aria_description(button_description.clone());
                 let restore = if live {
                     restore
                 } else {
-                    restore.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.restore_manager_entry(index, window, cx);
-                    }))
+                    restore
+                        .when(restore_ring, |style| style.shadow(focus_ring_shadows(p, s)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.restore_manager_entry(index, window, cx);
+                        }))
                 };
+                let delete_ring = selected
+                    && dialog_active
+                    && state.focus == Some(RecoveryControl::Delete)
+                    && !live;
                 let delete = small_dialog_button(
                     ("recovery-delete", index as u64),
                     i18n::text(l, Key::ButtonDelete),
                     !live,
                     p,
-                );
+                )
+                .aria_description(button_description);
                 let delete = if live {
                     delete
                 } else {
-                    delete.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.open_recovery_delete_confirm(index, window, cx);
-                    }))
+                    delete
+                        .when(delete_ring, |style| style.shadow(focus_ring_shadows(p, s)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_recovery_delete_confirm(index, window, cx);
+                        }))
                 };
                 row = row.child(left).child(
                     div()
@@ -2150,22 +2376,30 @@ impl Editor {
             card = card.child(list);
         }
 
+        let refresh_focused = dialog_active && state.focus == Some(RecoveryControl::Refresh);
         let refresh = styled_button(
             "recovery-manager-refresh",
             i18n::text(l, Key::RecoveryManagerRefresh),
             ButtonKind::Secondary,
             p,
         )
+        .when(refresh_focused, |style| {
+            style.shadow(focus_ring_shadows(p, s))
+        })
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
             cx.stop_propagation();
             this.refresh_recovery_manager(cx);
         }));
+        let close_focused = dialog_active && state.focus == Some(RecoveryControl::Close);
         let close = styled_button(
             "recovery-manager-close",
             i18n::text(l, Key::ButtonClose),
             ButtonKind::Primary,
             p,
         )
+        .when(close_focused, |style| {
+            style.shadow(focus_ring_shadows(p, s))
+        })
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             this.close_dialog(window, cx);
@@ -2215,6 +2449,8 @@ impl Editor {
         // follows the current interface language.
         let name = recovery_snapshot_name(l, record.original_path.as_deref());
         let when = i18n::format_snapshot_time_ms(l, record.saved_at_ms);
+        let title = i18n::text(l, Key::RecoveryDeleteTitle);
+        let message = i18n::recovery_delete_message(l, &name, &when);
         let cancel = styled_button(
             "dialog-recovery-delete-cancel",
             i18n::text(l, Key::ButtonCancel),
@@ -2238,6 +2474,9 @@ impl Editor {
             .id("dialog-card")
             .key_context(DIALOG_CONTEXT)
             .track_focus(&self.dialog_focus)
+            .role(Role::Dialog)
+            .aria_label(title)
+            .aria_description(message.clone())
             .occlude()
             .w(px(440.0 * s))
             .bg(p.card_bg())
@@ -2261,7 +2500,7 @@ impl Editor {
                     .text_size(px(16.0 * s))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .child(i18n::text(l, Key::RecoveryDeleteTitle)),
+                    .child(title),
             )
             .child(
                 div()
@@ -2269,7 +2508,7 @@ impl Editor {
                     .text_size(px(BASE_UI_SIZE * s))
                     .line_height(relative(1.5))
                     .text_color(p.text_secondary)
-                    .child(i18n::recovery_delete_message(l, &name, &when)),
+                    .child(message),
             )
             .child(div().h(px(2.0 * s)))
             .child(dialog_buttons(vec![
@@ -2340,6 +2579,13 @@ impl Editor {
                     };
                     let mut block = div()
                         .id(("ambiguous-candidate", index))
+                        .role(Role::RadioButton)
+                        .aria_label(encoding.label())
+                        .aria_toggled(if is_selected {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
                         .flex()
                         .flex_col()
                         .gap(px(4.0 * s))
@@ -2440,6 +2686,14 @@ impl Editor {
                     let is_current = current == Some(encoding);
                     let mut row = div()
                         .id(("encoding-choice", index))
+                        .role(Role::RadioButton)
+                        .aria_label(encoding.label())
+                        .aria_description(i18n::encoding_hint(l, encoding))
+                        .aria_toggled(if is_selected {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
                         .h(px(32.0 * s))
                         .px(px(6.0 * s))
                         .rounded(px(5.0 * s))
@@ -2608,10 +2862,17 @@ impl Editor {
         };
 
         let viewport_height = f32::from(window.viewport_size().height);
+        let description = match &note {
+            Some(note) => format!("{message}\n{note}"),
+            None => message.clone(),
+        };
         let mut card = div()
             .id("dialog-card")
             .key_context(DIALOG_CONTEXT)
             .track_focus(&self.dialog_focus)
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .aria_description(description)
             .occlude()
             .w(px(width * s))
             .when(scrollable, |style| {
@@ -2700,6 +2961,23 @@ impl Editor {
         let Some(dialog) = self.font_dialog.as_ref() else {
             return div().into_any_element();
         };
+        let dialog_active = self.dialog_focus.is_focused(window);
+        let filter_focused = dialog
+            .filter_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let custom = dialog.custom;
+        let focus = dialog.focus;
+        let has_font_rows = fonts::first_font_row(&dialog.rows).is_some();
+        let apply_enabled = !custom || fonts::normalize_override_family(&dialog.family).is_some();
+        let control_ring = |control: FontControl| -> bool {
+            dialog_active
+                && focus == control
+                && font_control_enabled(control, custom, has_font_rows, dialog.size, apply_enabled)
+        };
+        let list_ring = dialog_active && focus == FontControl::FontList && has_font_rows;
+        let filter_ring = custom && focus == FontControl::Filter && filter_focused;
         let follow_summary = i18n::editor_font_summary(
             l,
             &dialog.follow_family,
@@ -2708,6 +2986,14 @@ impl Editor {
 
         let follow_row = div()
             .id("font-mode-follow")
+            .role(Role::RadioButton)
+            .aria_label(i18n::text(l, Key::SettingsFollow))
+            .aria_toggled(if !dialog.custom {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .aria_description(follow_summary.clone())
             .h(px(32.0 * s))
             .px(px(8.0 * s))
             .rounded(px(6.0 * s))
@@ -2748,6 +3034,13 @@ impl Editor {
 
         let custom_row = div()
             .id("font-mode-custom")
+            .role(Role::RadioButton)
+            .aria_label(i18n::text(l, Key::EditorFontCustom))
+            .aria_toggled(if dialog.custom {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
             .h(px(32.0 * s))
             .px(px(8.0 * s))
             .rounded(px(6.0 * s))
@@ -2805,18 +3098,22 @@ impl Editor {
                 .appearance(true)
                 .bordered(true)
                 .cleanable(false)
+                .aria_label(i18n::text(l, Key::EditorFontSearch))
+                .accessibility_id("font.filter")
                 .w_full()
                 .h(px(30.0 * s))
                 .px(px(8.0 * s))
                 .py(px(0.0))
                 .rounded(px(5.0 * s))
                 .bg(p.content_bg())
-                .border_color(p.border)
+                .border_color(if filter_ring { p.accent } else { p.border })
                 .text_color(p.text)
                 .text_size(px(BASE_UI_SIZE * s));
 
             let mut list = div()
                 .id("font-list")
+                .role(Role::ListBox)
+                .aria_label(i18n::text(l, Key::EditorFontFamily))
                 .w_full()
                 .h(px(176.0 * s))
                 .flex()
@@ -2824,10 +3121,10 @@ impl Editor {
                 .py(px(2.0 * s))
                 .bg(p.content_bg())
                 .border_1()
-                .border_color(p.border)
+                .border_color(if list_ring { p.accent } else { p.border })
                 .rounded(px(6.0 * s))
                 .overflow_hidden();
-            if fonts::first_font_row(&dialog.rows).is_none() {
+            if !has_font_rows {
                 list = list
                     .items_center()
                     .justify_center()
@@ -2868,6 +3165,9 @@ impl Editor {
                             let row_name = name.clone();
                             let mut font_row = div()
                                 .id(("font-row", index))
+                                .role(Role::ListBoxOption)
+                                .aria_label(name.clone())
+                                .aria_selected(is_current)
                                 .w_full()
                                 .h(px(28.0 * s))
                                 .px(px(10.0 * s))
@@ -2906,17 +3206,25 @@ impl Editor {
             }
 
             let minus = font_step_button(
-                "font-size-minus",
-                "−",
-                dialog.size > fonts::DIALOG_MIN_SIZE,
+                FontStepSpec {
+                    id: "font-size-minus",
+                    glyph: "−",
+                    aria_label: i18n::text(l, Key::A11yDecreaseFontSize),
+                    enabled: dialog.size > fonts::DIALOG_MIN_SIZE,
+                    focused: control_ring(FontControl::SizeMinus),
+                },
                 p,
                 cx,
                 |this, window, cx| this.step_font_size(false, window, cx),
             );
             let plus = font_step_button(
-                "font-size-plus",
-                "+",
-                dialog.size < fonts::DIALOG_MAX_SIZE,
+                FontStepSpec {
+                    id: "font-size-plus",
+                    glyph: "+",
+                    aria_label: i18n::text(l, Key::A11yIncreaseFontSize),
+                    enabled: dialog.size < fonts::DIALOG_MAX_SIZE,
+                    focused: control_ring(FontControl::SizePlus),
+                },
                 p,
                 cx,
                 |this, window, cx| this.step_font_size(true, window, cx),
@@ -2962,10 +3270,14 @@ impl Editor {
             ButtonKind::Secondary,
             p,
         )
+        .when(control_ring(FontControl::Cancel), |style| {
+            style.shadow(focus_ring_shadows(p, s))
+        })
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.cancel_dialog(window, cx);
         }));
-        let apply = if dialog.custom && fonts::normalize_override_family(&dialog.family).is_none() {
+        let apply_ring = control_ring(FontControl::Apply);
+        let apply = if !apply_enabled {
             disabled_button("font-dialog-apply", i18n::text(l, Key::ButtonApply), p)
         } else {
             styled_button(
@@ -2974,6 +3286,7 @@ impl Editor {
                 ButtonKind::Primary,
                 p,
             )
+            .when(apply_ring, |style| style.shadow(focus_ring_shadows(p, s)))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.apply_font_dialog(window, cx);
             }))
@@ -2985,6 +3298,34 @@ impl Editor {
             .id("dialog-card")
             .key_context(DIALOG_CONTEXT)
             .track_focus(&self.dialog_focus)
+            .role(Role::Dialog)
+            .aria_label(i18n::text(l, Key::EditorFontTitle))
+            .aria_description(i18n::text(l, Key::EditorFontScopeNote))
+            // Space/Left/Right are handled on the card only while the card
+            // itself holds focus (the filter field keeps its own typing and
+            // arrow behavior when it owns focus). Tab/Shift+Tab are key
+            // bindings on DIALOG_CONTEXT; single-line input propagates Tab, so
+            // they reach the dialog even while the filter field is focused.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() || !this.dialog_focus.is_focused(window) {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "space" => {
+                        cx.stop_propagation();
+                        this.activate_font_focused(window, cx);
+                    }
+                    "left" => {
+                        cx.stop_propagation();
+                        this.select_font_mode(false, window, cx);
+                    }
+                    "right" => {
+                        cx.stop_propagation();
+                        this.select_font_mode(true, window, cx);
+                    }
+                    _ => {}
+                }
+            }))
             .occlude()
             .w(px(560.0 * s))
             .max_h(px((viewport_height - 48.0 * s).max(180.0 * s)))
@@ -3063,18 +3404,34 @@ fn font_dialog_label(label: &'static str, s: f32, p: Palette) -> AnyElement {
         .into_any_element()
 }
 
+/// Render inputs for one Editor Font size stepper button.
+struct FontStepSpec {
+    id: &'static str,
+    glyph: &'static str,
+    aria_label: &'static str,
+    enabled: bool,
+    focused: bool,
+}
+
 /// 28×s stepper button used by the Editor Font dialog's size control.
 fn font_step_button(
-    id: &'static str,
-    label: &'static str,
-    enabled: bool,
+    spec: FontStepSpec,
     p: Palette,
     cx: &mut Context<Editor>,
     on_click: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
 ) -> AnyElement {
+    let FontStepSpec {
+        id,
+        glyph,
+        aria_label,
+        enabled,
+        focused,
+    } = spec;
     let s = p.scale;
     let mut button = div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(aria_label)
         .size(px(28.0 * s))
         .rounded(px(5.0 * s))
         .border_1()
@@ -3085,9 +3442,10 @@ fn font_step_button(
         .flex_shrink_0()
         .text_size(px(14.0 * s))
         .font_weight(FontWeight::MEDIUM)
-        .child(label);
+        .child(glyph);
     if enabled {
         button = button
+            .when(focused, |style| style.shadow(focus_ring_shadows(p, s)))
             .bg(p.hover)
             .text_color(p.text)
             .cursor_pointer()
@@ -3242,7 +3600,15 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_dialog_down))
             .on_action(cx.listener(Self::on_dialog_delete))
             .on_action(cx.listener(Self::on_dialog_delete_confirm))
+            .on_action(cx.listener(Self::on_dialog_focus_next))
+            .on_action(cx.listener(Self::on_dialog_focus_prev))
             .on_action(cx.listener(Self::on_refresh_recovery_manager))
+            .on_action(cx.listener(Self::on_toggle_menu_bar))
+            .on_action(cx.listener(Self::on_menu_up))
+            .on_action(cx.listener(Self::on_menu_down))
+            .on_action(cx.listener(Self::on_menu_left))
+            .on_action(cx.listener(Self::on_menu_right))
+            .on_action(cx.listener(Self::on_menu_activate))
             .on_action(cx.listener(Self::on_open_find))
             .on_action(cx.listener(Self::on_open_replace))
             .on_action(cx.listener(Self::on_find_next))
@@ -3343,11 +3709,26 @@ fn radio_indicator(selected: bool, p: Palette) -> AnyElement {
         .into_any_element()
 }
 
+/// Solid accent ring drawn just outside a virtually focused dialog control
+/// without changing layout.
+fn focus_ring_shadows(p: Palette, s: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: p.accent,
+        offset: gpui::point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(2.0 * s),
+        inset: false,
+    }]
+}
+
 /// Disabled primary button: neutral shell, tertiary text, no hover or click.
 fn disabled_button(id: &'static str, label: impl Into<SharedString>, p: Palette) -> AnyElement {
     let s = p.scale;
+    let label: SharedString = label.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .h(px(32.0 * s))
         .px(px(14.0 * s))
         .rounded(px(6.0 * s))
@@ -3361,7 +3742,7 @@ fn disabled_button(id: &'static str, label: impl Into<SharedString>, p: Palette)
         .text_size(px(BASE_UI_SIZE * s))
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.text_tertiary)
-        .child(label.into())
+        .child(label)
         .into_any_element()
 }
 
@@ -3377,8 +3758,16 @@ fn find_toggle_button(
     on_click: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
 ) -> AnyElement {
     let s = p.scale;
+    let aria_label = label;
     div()
         .id(id)
+        .role(Role::CheckBox)
+        .aria_label(aria_label)
+        .aria_toggled(if active {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
         .h(px(28.0 * s))
         .px(px(6.0 * s))
         .rounded(px(5.0 * s))
@@ -3437,6 +3826,7 @@ struct FindIconStyle {
 fn find_icon_button(
     id: &'static str,
     icon: &'static str,
+    label: &'static str,
     style: FindIconStyle,
     p: Palette,
     cx: &mut Context<Editor>,
@@ -3469,6 +3859,8 @@ fn find_icon_button(
     let mut button = div()
         .id(id)
         .group(id)
+        .role(Role::Button)
+        .aria_label(label)
         .size(px(28.0 * s))
         .rounded(px(5.0 * s))
         .border_1()
@@ -3511,6 +3903,8 @@ fn find_small_button(
     let s = p.scale;
     let mut button = div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
         .h(px(28.0 * s))
         .px(px(10.0 * s))
         .rounded(px(5.0 * s))
@@ -3550,8 +3944,11 @@ fn small_dialog_button(
     p: Palette,
 ) -> Stateful<gpui::Div> {
     let s = p.scale;
+    let label: SharedString = label.into();
     let base = div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .h(px(28.0 * s))
         .px(px(10.0 * s))
         .rounded(px(5.0 * s))
@@ -3564,7 +3961,7 @@ fn small_dialog_button(
         .whitespace_nowrap()
         .text_size(px(12.0 * s))
         .font_weight(FontWeight::MEDIUM)
-        .child(label.into());
+        .child(label);
     if enabled {
         base.bg(p.hover)
             .text_color(p.text)
@@ -3583,8 +3980,11 @@ fn danger_button(
     p: Palette,
 ) -> Stateful<gpui::Div> {
     let s = p.scale;
+    let label: SharedString = label.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .h(px(32.0 * s))
         .px(px(14.0 * s))
         .rounded(px(6.0 * s))
@@ -3601,7 +4001,7 @@ fn danger_button(
         .text_color(p.close_text)
         .hover(move |style| style.bg(p.close_pressed).border_color(p.close_pressed))
         .active(move |style| style.bg(p.close_pressed).border_color(p.close_pressed))
-        .child(label.into())
+        .child(label)
 }
 
 fn styled_button(
@@ -3611,8 +4011,11 @@ fn styled_button(
     p: Palette,
 ) -> Stateful<gpui::Div> {
     let s = p.scale;
+    let label: SharedString = label.into();
     let base = div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .h(px(32.0 * s))
         .px(px(14.0 * s))
         .rounded(px(6.0 * s))
@@ -3624,7 +4027,7 @@ fn styled_button(
         .cursor_pointer()
         .text_size(px(BASE_UI_SIZE * s))
         .font_weight(FontWeight::MEDIUM)
-        .child(label.into());
+        .child(label);
     match kind {
         ButtonKind::Primary => base
             .bg(p.accent)

@@ -360,6 +360,30 @@ pub enum Key {
     FindSearching,
     /// Replace All confirmation dialog title.
     ReplaceAllTitle,
+    /// Accessible name for the main menu bar.
+    A11yMenuBar,
+    /// Accessible name for the document tab strip.
+    A11yTabs,
+    /// Accessible name for a tab's close button.
+    A11yCloseTab,
+    /// Accessible name for the new-tab button.
+    A11yNewTab,
+    /// Accessible name for scrolling the tab strip left.
+    A11yScrollTabsLeft,
+    /// Accessible name for scrolling the tab strip right.
+    A11yScrollTabsRight,
+    /// Accessible name for dismissing the session notice.
+    A11yDismissNotice,
+    /// Accessible name for the find panel's close button.
+    A11yCloseFind,
+    /// Generic accessible name for document text.
+    A11yDocumentText,
+    /// Accessible name for decreasing the editor font size.
+    A11yDecreaseFontSize,
+    /// Accessible name for increasing the editor font size.
+    A11yIncreaseFontSize,
+    /// Accessible description for the status-bar encoding button.
+    A11yChangeEncoding,
 }
 
 impl Key {
@@ -513,6 +537,18 @@ impl Key {
         Key::FindNoMatches,
         Key::FindSearching,
         Key::ReplaceAllTitle,
+        Key::A11yMenuBar,
+        Key::A11yTabs,
+        Key::A11yCloseTab,
+        Key::A11yNewTab,
+        Key::A11yScrollTabsLeft,
+        Key::A11yScrollTabsRight,
+        Key::A11yDismissNotice,
+        Key::A11yCloseFind,
+        Key::A11yDocumentText,
+        Key::A11yDecreaseFontSize,
+        Key::A11yIncreaseFontSize,
+        Key::A11yChangeEncoding,
     ];
 }
 
@@ -877,6 +913,30 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, FindSearching) => "Поиск…",
         (En, ReplaceAllTitle) => "Replace all matches?",
         (Ru, ReplaceAllTitle) => "Заменить все совпадения?",
+        (En, A11yMenuBar) => "Main menu",
+        (Ru, A11yMenuBar) => "Главное меню",
+        (En, A11yTabs) => "Document tabs",
+        (Ru, A11yTabs) => "Вкладки документов",
+        (En, A11yCloseTab) => "Close tab",
+        (Ru, A11yCloseTab) => "Закрыть вкладку",
+        (En, A11yNewTab) => "New tab",
+        (Ru, A11yNewTab) => "Новая вкладка",
+        (En, A11yScrollTabsLeft) => "Scroll tabs left",
+        (Ru, A11yScrollTabsLeft) => "Прокрутить вкладки влево",
+        (En, A11yScrollTabsRight) => "Scroll tabs right",
+        (Ru, A11yScrollTabsRight) => "Прокрутить вкладки вправо",
+        (En, A11yDismissNotice) => "Dismiss notice",
+        (Ru, A11yDismissNotice) => "Скрыть уведомление",
+        (En, A11yCloseFind) => "Close find panel",
+        (Ru, A11yCloseFind) => "Закрыть панель поиска",
+        (En, A11yDocumentText) => "Document text",
+        (Ru, A11yDocumentText) => "Текст документа",
+        (En, A11yDecreaseFontSize) => "Decrease font size",
+        (Ru, A11yDecreaseFontSize) => "Уменьшить размер шрифта",
+        (En, A11yIncreaseFontSize) => "Increase font size",
+        (Ru, A11yIncreaseFontSize) => "Увеличить размер шрифта",
+        (En, A11yChangeEncoding) => "Change file encoding",
+        (Ru, A11yChangeEncoding) => "Изменить кодировку файла",
     }
 }
 
@@ -2320,5 +2380,34 @@ mod tests {
         assert!(ru.contains("нельзя отменить"));
         assert!(ru.contains("не изменится"));
         assert_ne!(en, ru);
+    }
+
+    #[test]
+    fn accessibility_labels_are_localized_and_registered() {
+        for key in [
+            Key::A11yMenuBar,
+            Key::A11yTabs,
+            Key::A11yCloseTab,
+            Key::A11yNewTab,
+            Key::A11yScrollTabsLeft,
+            Key::A11yScrollTabsRight,
+            Key::A11yDismissNotice,
+            Key::A11yCloseFind,
+            Key::A11yDocumentText,
+            Key::A11yDecreaseFontSize,
+            Key::A11yIncreaseFontSize,
+            Key::A11yChangeEncoding,
+        ] {
+            assert!(Key::ALL.contains(&key), "{key:?} missing from Key::ALL");
+            let en = text(Language::En, key);
+            let ru = text(Language::Ru, key);
+            assert!(!en.trim().is_empty(), "{key:?} English empty");
+            assert!(!ru.trim().is_empty(), "{key:?} Russian empty");
+            assert_ne!(en, ru, "{key:?} must be translated");
+        }
+        assert_eq!(text(Language::En, Key::A11yMenuBar), "Main menu");
+        assert_eq!(text(Language::Ru, Key::A11yMenuBar), "Главное меню");
+        assert_eq!(text(Language::En, Key::A11yCloseTab), "Close tab");
+        assert_eq!(text(Language::Ru, Key::A11yCloseTab), "Закрыть вкладку");
     }
 }

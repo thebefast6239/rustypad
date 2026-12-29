@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyBinding,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*, px,
-    size,
+    ScrollHandle, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
+    prelude::*, px, size,
 };
 use gpui_component::input::{
     Copy, Cut, InputEvent, InputState, Paste, Redo, SelectAll, TextareaState, Undo,
@@ -54,6 +54,10 @@ pub const FIND_CONTEXT: &str = "rustypadFind";
 /// controls only; the text fields must never inherit it, or Enter/Space would
 /// be intercepted while typing).
 pub const FIND_CONTROLS_CONTEXT: &str = "rustypadFindControls";
+/// Key context attached to the open menu popup. Up/Down/Left/Right/Enter/Space
+/// are bound only here while the popup owns focus; the editor and dialog
+/// contexts are unaffected.
+pub const MENU_CONTEXT: &str = "rustypadMenu";
 
 const TOPBAR_HEIGHT: f32 = 40.0;
 const STATUSBAR_HEIGHT: f32 = 28.0;
@@ -127,7 +131,15 @@ actions!(
         DialogDown,
         DialogDelete,
         DialogDeleteConfirm,
+        DialogFocusNext,
+        DialogFocusPrev,
         RefreshRecoveryManager,
+        ToggleMenuBar,
+        MenuUp,
+        MenuDown,
+        MenuLeft,
+        MenuRight,
+        MenuActivate,
         DismissMenu,
         OpenFind,
         OpenReplace,
@@ -172,9 +184,22 @@ pub fn bindings() -> Vec<KeyBinding> {
         // Up/Down cursor movement is unaffected).
         KeyBinding::new("up", FindToggleUp, Some(FIND_CONTROLS_CONTEXT)),
         KeyBinding::new("down", FindToggleDown, Some(FIND_CONTROLS_CONTEXT)),
+        // F10 opens the File menu (or closes an open menu). It is global like
+        // the other shortcuts and has no conflict with text input.
+        KeyBinding::new("f10", ToggleMenuBar, None),
+        // Menu popup navigation only applies while the popup owns focus
+        // (MENU_CONTEXT is attached to the popup element itself).
+        KeyBinding::new("up", MenuUp, Some(MENU_CONTEXT)),
+        KeyBinding::new("down", MenuDown, Some(MENU_CONTEXT)),
+        KeyBinding::new("left", MenuLeft, Some(MENU_CONTEXT)),
+        KeyBinding::new("right", MenuRight, Some(MENU_CONTEXT)),
+        KeyBinding::new("enter", MenuActivate, Some(MENU_CONTEXT)),
+        KeyBinding::new("space", MenuActivate, Some(MENU_CONTEXT)),
         KeyBinding::new("escape", DismissMenu, Some(ROOT_CONTEXT)),
         KeyBinding::new("enter", DialogConfirm, Some(DIALOG_CONTEXT)),
         KeyBinding::new("escape", DialogCancel, Some(DIALOG_CONTEXT)),
+        KeyBinding::new("tab", DialogFocusNext, Some(DIALOG_CONTEXT)),
+        KeyBinding::new("shift-tab", DialogFocusPrev, Some(DIALOG_CONTEXT)),
         KeyBinding::new("up", DialogUp, Some(DIALOG_CONTEXT)),
         KeyBinding::new("down", DialogDown, Some(DIALOG_CONTEXT)),
         KeyBinding::new("delete", DialogDelete, Some(DIALOG_CONTEXT)),
@@ -227,6 +252,29 @@ impl MenuKind {
     }
 }
 
+/// Next/previous top-level menu for Left/Right navigation, wrapping at both
+/// ends.
+fn adjacent_menu_kind(kind: MenuKind, forward: bool) -> MenuKind {
+    let len = MenuKind::ALL.len();
+    let index = kind.index().min(len.saturating_sub(1));
+    let next = if forward {
+        (index + 1) % len
+    } else {
+        (index + len - 1) % len
+    };
+    MenuKind::ALL[next]
+}
+
+/// Result of clicking a top-level menu button: clicking the open menu closes
+/// it, clicking another menu switches to it.
+fn toggle_menu_kind(current: Option<MenuKind>, toggled: MenuKind) -> Option<MenuKind> {
+    if current == Some(toggled) {
+        None
+    } else {
+        Some(toggled)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuAction {
     FileNew,
@@ -272,6 +320,59 @@ enum MenuRow {
     },
     Separator,
     Section(&'static str),
+}
+
+/// Whether a menu row can receive keyboard highlight and activation.
+fn menu_row_actionable(row: &MenuRow) -> bool {
+    matches!(
+        row,
+        MenuRow::Item {
+            disabled: false,
+            ..
+        }
+    )
+}
+
+/// Next actionable menu row from `current` in `down` direction, wrapping at
+/// both ends and skipping separators, section headers and disabled items. With
+/// no current row it starts at the first actionable row going down or the last
+/// one going up. Returns `None` when no row is actionable.
+fn next_menu_row(rows: &[MenuRow], current: Option<usize>, down: bool) -> Option<usize> {
+    let len = rows.len();
+    if len == 0 {
+        return None;
+    }
+    let Some(start) = current.filter(|&index| index < len) else {
+        return if down {
+            rows.iter().position(menu_row_actionable)
+        } else {
+            rows.iter().rposition(menu_row_actionable)
+        };
+    };
+    for step in 1..=len {
+        let candidate = if down {
+            (start + step) % len
+        } else {
+            (start + len - step) % len
+        };
+        if menu_row_actionable(&rows[candidate]) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Action for a menu row, re-checking that the row is an enabled item. Returns
+/// `None` for separators, sections, disabled items and out-of-range indices.
+fn menu_row_action(rows: &[MenuRow], index: usize) -> Option<MenuAction> {
+    match rows.get(index) {
+        Some(MenuRow::Item {
+            action,
+            disabled: false,
+            ..
+        }) => Some(action.clone()),
+        _ => None,
+    }
 }
 
 /// Label for a recent-file menu row. Missing entries append the localized
@@ -483,6 +584,75 @@ enum RecoveryDialogError {
     DiscardFailed,
 }
 
+/// Virtual-focus controls of the Recovery Snapshots manager. Row selection is
+/// represented by `focus == None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveryControl {
+    Restore,
+    Delete,
+    Refresh,
+    Close,
+}
+
+/// Virtual-focus order of the Recovery Snapshots manager's controls.
+const RECOVERY_CONTROLS: [RecoveryControl; 4] = [
+    RecoveryControl::Restore,
+    RecoveryControl::Delete,
+    RecoveryControl::Refresh,
+    RecoveryControl::Close,
+];
+
+/// Position of `control` in [`RECOVERY_CONTROLS`].
+fn recovery_control_index(control: RecoveryControl) -> usize {
+    match control {
+        RecoveryControl::Restore => 0,
+        RecoveryControl::Delete => 1,
+        RecoveryControl::Refresh => 2,
+        RecoveryControl::Close => 3,
+    }
+}
+
+/// Whether a manager control is enabled: Restore and Delete need a selected
+/// dead-owner snapshot; Refresh and Close are always available.
+fn recovery_control_enabled(control: RecoveryControl, has_dead_selection: bool) -> bool {
+    match control {
+        RecoveryControl::Restore | RecoveryControl::Delete => has_dead_selection,
+        RecoveryControl::Refresh | RecoveryControl::Close => true,
+    }
+}
+
+/// Next/previous enabled manager control for Tab/Shift+Tab. `None` means the
+/// row list currently holds focus: forward moves to the first enabled control,
+/// backward to the last enabled one. Controls cycle forever (never back to the
+/// list) and disabled controls are skipped.
+fn recovery_focus_step(
+    current: Option<RecoveryControl>,
+    forward: bool,
+    has_dead_selection: bool,
+) -> Option<RecoveryControl> {
+    let order: Vec<usize> = (0..RECOVERY_CONTROLS.len()).collect();
+    let current_index = current.map(recovery_control_index).unwrap_or(usize::MAX);
+    let next = next_enabled_control(&order, current_index, forward, |index| {
+        RECOVERY_CONTROLS
+            .get(index)
+            .is_some_and(|control| recovery_control_enabled(*control, has_dead_selection))
+    });
+    RECOVERY_CONTROLS.get(next).copied()
+}
+
+/// Clears a Restore/Delete virtual focus when the list no longer has a selected
+/// dead-owner row (for example after Refresh or Delete removed the last one).
+/// Refresh and Close stay focused.
+fn recovery_focus_clamped(
+    focus: Option<RecoveryControl>,
+    has_dead_selection: bool,
+) -> Option<RecoveryControl> {
+    match focus {
+        Some(control) if !recovery_control_enabled(control, has_dead_selection) => None,
+        other => other,
+    }
+}
+
 /// State of the modal Recovery Snapshots manager while `Dialog::RecoveryManager`
 /// (or its delete confirmation) is open.
 struct RecoveryManagerState {
@@ -491,6 +661,17 @@ struct RecoveryManagerState {
     error: Option<Key>,
     /// First row of the fixed paging window.
     stack_start: usize,
+    /// Virtual-focus control; `None` means the row list.
+    focus: Option<RecoveryControl>,
+}
+
+impl RecoveryManagerState {
+    /// Whether a non-live (dead-owner) snapshot row is currently selected.
+    fn has_dead_selection(&self) -> bool {
+        self.selected
+            .and_then(|index| self.entries.get(index))
+            .is_some_and(|entry| !entry.live)
+    }
 }
 
 /// Which localized startup notice applies to session files that were skipped.
@@ -515,6 +696,37 @@ impl SessionNotice {
             SessionNoticeKind::Missing => i18n::session_missing_notice(language, &self.names),
             SessionNoticeKind::Skipped => i18n::session_skipped_notice(language, &self.names),
         }
+    }
+}
+
+/// What the root Escape action should dismiss, in precedence order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EscapeTarget {
+    Dialog,
+    Menu,
+    Find,
+    Notice,
+    None,
+}
+
+/// Root Escape precedence: a modal dialog owns Escape; otherwise the open menu
+/// closes first, then the find panel, then the dismissible session notice.
+fn root_escape_target(
+    dialog_open: bool,
+    menu_open: bool,
+    find_open: bool,
+    notice_open: bool,
+) -> EscapeTarget {
+    if dialog_open {
+        EscapeTarget::Dialog
+    } else if menu_open {
+        EscapeTarget::Menu
+    } else if find_open {
+        EscapeTarget::Find
+    } else if notice_open {
+        EscapeTarget::Notice
+    } else {
+        EscapeTarget::None
     }
 }
 
@@ -835,6 +1047,100 @@ impl FindState {
 /// Number of font rows visible at once in the Editor Font dialog list window.
 const FONT_LIST_VISIBLE_ROWS: usize = 6;
 
+/// Virtual-focus stops of the Editor Font dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontControl {
+    Filter,
+    FontList,
+    SizeMinus,
+    SizePlus,
+    Cancel,
+    Apply,
+}
+
+const FONT_CUSTOM_CONTROLS: [FontControl; 6] = [
+    FontControl::Filter,
+    FontControl::FontList,
+    FontControl::SizeMinus,
+    FontControl::SizePlus,
+    FontControl::Cancel,
+    FontControl::Apply,
+];
+
+const FONT_FOLLOW_CONTROLS: [FontControl; 2] = [FontControl::Cancel, FontControl::Apply];
+
+/// Virtual-focus order for the Editor Font dialog in the given mode.
+fn font_controls(custom: bool) -> &'static [FontControl] {
+    if custom {
+        &FONT_CUSTOM_CONTROLS
+    } else {
+        &FONT_FOLLOW_CONTROLS
+    }
+}
+
+/// Whether a font dialog control is enabled and reachable by Tab/Space.
+/// FontList needs visible installed-font rows; the size steppers stop at the
+/// dialog's size bounds; Apply needs a valid custom family.
+fn font_control_enabled(
+    control: FontControl,
+    custom: bool,
+    has_font_rows: bool,
+    size: u16,
+    apply_enabled: bool,
+) -> bool {
+    match control {
+        FontControl::Filter => custom,
+        FontControl::FontList => custom && has_font_rows,
+        FontControl::SizeMinus => custom && size > fonts::DIALOG_MIN_SIZE,
+        FontControl::SizePlus => custom && size < fonts::DIALOG_MAX_SIZE,
+        FontControl::Cancel => true,
+        FontControl::Apply => apply_enabled,
+    }
+}
+
+/// Next enabled font dialog control for Tab/Shift+Tab, wrapping at both ends.
+fn font_focus_step(
+    current: FontControl,
+    forward: bool,
+    custom: bool,
+    has_font_rows: bool,
+    size: u16,
+    apply_enabled: bool,
+) -> FontControl {
+    let controls = font_controls(custom);
+    let order: Vec<usize> = (0..controls.len()).collect();
+    let current_index = controls
+        .iter()
+        .position(|control| *control == current)
+        .unwrap_or(usize::MAX);
+    let next = next_enabled_control(&order, current_index, forward, |index| {
+        controls.get(index).is_some_and(|control| {
+            font_control_enabled(*control, custom, has_font_rows, size, apply_enabled)
+        })
+    });
+    controls.get(next).copied().unwrap_or(FontControl::Cancel)
+}
+
+/// Keeps a font dialog's virtual focus on an enabled control present in the
+/// current mode, falling back to Cancel. Switching to Follow clears a focus
+/// that only exists in Custom mode.
+fn font_focus_clamped(
+    control: FontControl,
+    custom: bool,
+    has_font_rows: bool,
+    size: u16,
+    apply_enabled: bool,
+) -> FontControl {
+    let controls = font_controls(custom);
+    if controls.contains(&control)
+        && font_control_enabled(control, custom, has_font_rows, size, apply_enabled)
+    {
+        control
+    } else {
+        FontControl::Cancel
+    }
+}
+
 /// Live state of the modal Editor Font dialog. It owns the search field
 /// entity and its subscription, so closing the dialog drops both.
 struct FontDialogState {
@@ -864,6 +1170,8 @@ struct FontDialogState {
     follow_px: f32,
     /// Installed font families cached when the dialog opened.
     installed: Vec<String>,
+    /// Virtual-focus control. Filter means the search field itself holds focus.
+    focus: FontControl,
     /// Keeps the filter field's input events connected while the dialog exists.
     _subscription: Subscription,
 }
@@ -985,6 +1293,10 @@ pub struct Editor {
     open_queue: VecDeque<PathBuf>,
     open_batch: Option<OpenBatch>,
     open_menu: Option<MenuKind>,
+    /// Highlighted actionable row of the open menu popup.
+    menu_highlight: Option<usize>,
+    /// Scroll state of the open menu popup (kept across frames).
+    menu_scroll: ScrollHandle,
     picker_busy: bool,
     /// Persistent recent-files list (`recent.json` beside settings).
     recent: RecentList,
@@ -1040,6 +1352,8 @@ pub struct Editor {
     recovery_manager: Option<RecoveryManagerState>,
     root_focus: FocusHandle,
     dialog_focus: FocusHandle,
+    /// Focus handle for the open menu popup's keyboard navigation.
+    menu_focus: FocusHandle,
     /// Focus handle for the find panel's non-input controls.
     find_focus: FocusHandle,
     last_window_title: String,
@@ -1274,6 +1588,8 @@ impl Editor {
             open_queue: VecDeque::new(),
             open_batch: None,
             open_menu: None,
+            menu_highlight: None,
+            menu_scroll: ScrollHandle::new(),
             picker_busy: false,
             recent,
             recent_menu: None,
@@ -1305,6 +1621,7 @@ impl Editor {
             recovery_manager: None,
             root_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
+            menu_focus: cx.focus_handle(),
             find_focus: cx.focus_handle(),
             last_window_title: String::new(),
             subscriptions: Vec::new(),
@@ -3626,6 +3943,7 @@ impl Editor {
             selected,
             error,
             stack_start: 0,
+            focus: None,
         });
         self.open_dialog(Dialog::RecoveryManager, window, cx);
     }
@@ -3660,6 +3978,10 @@ impl Editor {
             state.selected = selected;
             state.error = error;
             state.stack_start = stack_start;
+            // Refresh may have removed the last dead-owner row; clear a
+            // Restore/Delete virtual focus that is no longer valid.
+            let has_dead = state.has_dead_selection();
+            state.focus = recovery_focus_clamped(state.focus, has_dead);
         }
         cx.notify();
     }
@@ -3676,6 +3998,7 @@ impl Editor {
             return;
         }
         state.selected = Some(index);
+        state.focus = None;
         state.stack_start = recovery_window_start(
             state.stack_start,
             Some(index),
@@ -3692,6 +4015,11 @@ impl Editor {
         let Some(state) = self.recovery_manager.as_mut() else {
             return;
         };
+        // Up/Down move the row selection only while the row list holds virtual
+        // focus; a focused button keeps the selection unchanged.
+        if state.focus.is_some() {
+            return;
+        }
         let selected = move_recovery_selection(&state.entries, state.selected, down);
         state.selected = selected;
         state.stack_start = recovery_window_start(
@@ -3703,15 +4031,102 @@ impl Editor {
         cx.notify();
     }
 
+    /// Moves the manager's virtual focus one control forward or backward via
+    /// Tab/Shift+Tab, skipping disabled controls.
+    fn recovery_manager_focus_move(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let (current, has_dead) = match self.recovery_manager.as_ref() {
+            Some(state) => (state.focus, state.has_dead_selection()),
+            None => return,
+        };
+        let next = recovery_focus_step(current, forward, has_dead);
+        if let Some(state) = self.recovery_manager.as_mut() {
+            state.focus = next;
+        }
+        window.focus(&self.dialog_focus, cx);
+        cx.notify();
+    }
+
+    /// Activates one manager control. Restore/Delete require a selected
+    /// dead-owner row; Refresh reloads the list; Close dismisses the dialog.
+    fn activate_recovery_control(
+        &mut self,
+        control: RecoveryControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let Some((selected, has_dead)) = self
+            .recovery_manager
+            .as_ref()
+            .map(|state| (state.selected, state.has_dead_selection()))
+        else {
+            return;
+        };
+        match control {
+            RecoveryControl::Restore => {
+                if has_dead && let Some(index) = selected {
+                    self.restore_manager_entry(index, window, cx);
+                }
+            }
+            RecoveryControl::Delete => {
+                if has_dead && let Some(index) = selected {
+                    self.open_recovery_delete_confirm(index, window, cx);
+                }
+            }
+            RecoveryControl::Refresh => self.refresh_recovery_manager(cx),
+            RecoveryControl::Close => self.close_dialog(window, cx),
+        }
+    }
+
+    /// Space on a focused manager control. Unlike Enter on the row list this
+    /// never falls back to restoring the selected row when no control is
+    /// focused.
+    fn activate_recovery_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let Some(control) = self.recovery_manager.as_ref().and_then(|state| state.focus) else {
+            return;
+        };
+        let has_dead = self
+            .recovery_manager
+            .as_ref()
+            .is_some_and(RecoveryManagerState::has_dead_selection);
+        if !recovery_control_enabled(control, has_dead) {
+            return;
+        }
+        self.activate_recovery_control(control, window, cx);
+    }
+
+    /// Enter in the manager: activates the virtually focused control, or with
+    /// the row list focused restores the selected row (closing the dialog when
+    /// there is no selection, as before).
     fn confirm_recovery_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
             return;
         }
-        let Some(index) = self
+        let Some((focus, selected)) = self
             .recovery_manager
             .as_ref()
-            .and_then(|state| state.selected)
+            .map(|state| (state.focus, state.selected))
         else {
+            return;
+        };
+        if let Some(control) = focus {
+            self.activate_recovery_control(control, window, cx);
+            return;
+        }
+        let Some(index) = selected else {
             // Enter with an empty list or error state behaves like Close.
             self.close_dialog(window, cx);
             return;
@@ -3838,6 +4253,10 @@ impl Editor {
                     state.selected = selected;
                     state.error = error;
                     state.stack_start = stack_start;
+                    // Deleting the last dead-owner row clears a Restore/Delete
+                    // virtual focus; Refresh/Close stay valid.
+                    let has_dead = state.has_dead_selection();
+                    state.focus = recovery_focus_clamped(state.focus, has_dead);
                 }
                 self.dialog = Some(Dialog::RecoveryManager);
                 window.focus(&self.dialog_focus, cx);
@@ -5128,6 +5547,14 @@ impl Editor {
         let selected_row = fonts::row_for_family(&rows, &effective_family);
         let custom =
             self.settings.editor_font.is_some() || self.settings.editor_font_size.is_some();
+        // Keep Enter's existing "apply the dialog" behavior on open: do not
+        // start with the filter field focused. Custom mode starts on the font
+        // list when it has rows, otherwise on Cancel.
+        let focus = if custom && fonts::first_font_row(&rows).is_some() {
+            FontControl::FontList
+        } else {
+            FontControl::Cancel
+        };
         let placeholder = i18n::text(self.language, Key::EditorFontSearch);
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscription = cx.subscribe_in(
@@ -5150,6 +5577,7 @@ impl Editor {
             follow_family,
             follow_px,
             installed,
+            focus,
             _subscription: subscription,
         };
         font_dialog.sync_window();
@@ -5231,9 +5659,18 @@ impl Editor {
     /// the custom typography, entering Custom reseeds it from the current
     /// follow values so a live look change is never shown stale.
     fn select_font_mode(&mut self, custom: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dialog) = self.font_dialog.as_mut() else {
+        let Some(focus) = self.update_font_mode(custom) else {
             return;
         };
+        self.focus_font_control(focus, window, cx);
+        cx.notify();
+    }
+
+    /// Updates the font dialog mode and returns the virtual focus to apply
+    /// after the mode change (custom-only controls are cleared when leaving
+    /// Custom mode).
+    fn update_font_mode(&mut self, custom: bool) -> Option<FontControl> {
+        let dialog = self.font_dialog.as_mut()?;
         if dialog.custom != custom {
             dialog.custom = custom;
             if custom && !dialog.custom_edited {
@@ -5255,8 +5692,103 @@ impl Editor {
             }
             dialog.sync_window();
         }
+        let has_font_rows = fonts::first_font_row(&dialog.rows).is_some();
+        let apply_enabled =
+            !dialog.custom || fonts::normalize_override_family(&dialog.family).is_some();
+        dialog.focus = font_focus_clamped(
+            dialog.focus,
+            dialog.custom,
+            has_font_rows,
+            dialog.size,
+            apply_enabled,
+        );
+        Some(dialog.focus)
+    }
+
+    /// Applies virtual focus in the Editor Font dialog: Filter focuses the
+    /// search field, every other control keeps real focus on the dialog card.
+    fn focus_font_control(
+        &mut self,
+        control: FontControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if control == FontControl::Filter
+            && let Some(input) = self
+                .font_dialog
+                .as_ref()
+                .filter(|dialog| dialog.custom)
+                .map(|dialog| dialog.filter_input.clone())
+        {
+            input.update(cx, |state, cx| state.focus(window, cx));
+            return;
+        }
         window.focus(&self.dialog_focus, cx);
+    }
+
+    /// Moves the font dialog's virtual focus forward or backward via
+    /// Tab/Shift+Tab, skipping disabled controls.
+    fn font_focus_move(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::EditorFont)) {
+            return;
+        }
+        let Some((custom, has_font_rows, size, apply_enabled, current)) =
+            self.font_dialog.as_ref().map(|dialog| {
+                (
+                    dialog.custom,
+                    fonts::first_font_row(&dialog.rows).is_some(),
+                    dialog.size,
+                    !dialog.custom || fonts::normalize_override_family(&dialog.family).is_some(),
+                    dialog.focus,
+                )
+            })
+        else {
+            return;
+        };
+        let next = font_focus_step(current, forward, custom, has_font_rows, size, apply_enabled);
+        if let Some(dialog) = self.font_dialog.as_mut() {
+            dialog.focus = next;
+        }
+        self.focus_font_control(next, window, cx);
         cx.notify();
+    }
+
+    /// Space on the font dialog card when the card (not the filter field)
+    /// holds real focus: activates the virtually focused control. The filter
+    /// field keeps typing spaces because it owns real focus while active.
+    fn activate_font_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::EditorFont)) {
+            return;
+        }
+        let Some((control, enabled)) = self.font_dialog.as_ref().map(|dialog| {
+            let has_font_rows = fonts::first_font_row(&dialog.rows).is_some();
+            let apply_enabled =
+                !dialog.custom || fonts::normalize_override_family(&dialog.family).is_some();
+            (
+                dialog.focus,
+                font_control_enabled(
+                    dialog.focus,
+                    dialog.custom,
+                    has_font_rows,
+                    dialog.size,
+                    apply_enabled,
+                ),
+            )
+        }) else {
+            return;
+        };
+        if !enabled {
+            return;
+        }
+        match control {
+            FontControl::Filter | FontControl::FontList => {
+                self.focus_font_control(control, window, cx);
+            }
+            FontControl::SizeMinus => self.step_font_size(false, window, cx),
+            FontControl::SizePlus => self.step_font_size(true, window, cx),
+            FontControl::Cancel => self.cancel_dialog(window, cx),
+            FontControl::Apply => self.apply_font_dialog(window, cx),
+        }
     }
 
     /// Moves the custom font size one step within the dialog range.
@@ -5276,11 +5808,12 @@ impl Editor {
     }
 
     /// Up/Down navigation inside the Editor Font dialog's custom font list.
+    /// Only applies while the list itself has virtual focus.
     fn move_font_dialog_selection(&mut self, down: bool, cx: &mut Context<Self>) {
         let Some(dialog) = self.font_dialog.as_mut() else {
             return;
         };
-        if !dialog.custom {
+        if !dialog.custom || dialog.focus != FontControl::FontList {
             return;
         }
         let Some(index) = fonts::next_font_row_selection(&dialog.rows, dialog.selected_row, down)
@@ -5356,6 +5889,7 @@ impl Editor {
             self.font_dialog = None;
         }
         self.open_menu = None;
+        self.menu_highlight = None;
         self.dialog = Some(dialog);
         window.focus(&self.dialog_focus, cx);
         cx.notify();
@@ -6720,6 +7254,36 @@ impl Editor {
         self.move_dialog_selection(true, cx);
     }
 
+    /// Tab in a modal dialog moves the virtual focus forward (Recovery
+    /// Snapshots manager and Editor Font dialog). Other dialogs ignore Tab,
+    /// preserving their existing behavior.
+    fn on_dialog_focus_next(
+        &mut self,
+        _: &DialogFocusNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialog_focus_move(true, window, cx);
+    }
+
+    /// Shift+Tab in a modal dialog moves the virtual focus backward.
+    fn on_dialog_focus_prev(
+        &mut self,
+        _: &DialogFocusPrev,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialog_focus_move(false, window, cx);
+    }
+
+    fn dialog_focus_move(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.dialog {
+            Some(Dialog::RecoveryManager) => self.recovery_manager_focus_move(forward, window, cx),
+            Some(Dialog::EditorFont) => self.font_focus_move(forward, window, cx),
+            _ => {}
+        }
+    }
+
     fn on_dialog_delete(&mut self, _: &DialogDelete, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
             return;
@@ -6826,28 +7390,52 @@ impl Editor {
 
     // ------------------------------------------------------------ menus
 
-    fn toggle_menu(&mut self, kind: MenuKind, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_use_document_actions() {
-            return;
-        }
-        if self.open_menu == Some(kind) {
-            self.dismiss_menu(window, cx);
-            return;
-        }
-        self.open_menu = Some(kind);
+    /// Opens (or switches to) a top-level menu, resets its scroll state and
+    /// highlight, optionally highlights the first actionable row, and moves
+    /// keyboard focus to the menu popup so typing cannot edit the document
+    /// behind it.
+    fn show_menu(
+        &mut self,
+        kind: MenuKind,
+        first_highlighted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if kind == MenuKind::File {
             // Existence of recent files is checked once when the File menu
             // opens, never per rendered frame.
             self.refresh_recent_menu();
         }
-        // Move keyboard focus away from the text so typing cannot edit the
-        // document behind an open menu.
-        window.focus(&self.root_focus, cx);
+        self.open_menu = Some(kind);
+        self.menu_scroll = ScrollHandle::new();
+        let rows = self.menu_rows(kind);
+        let highlight = if first_highlighted {
+            next_menu_row(&rows, None, true)
+        } else {
+            None
+        };
+        self.menu_highlight = highlight;
+        if let Some(index) = highlight {
+            self.menu_scroll.scroll_to_item(index);
+        }
+        window.focus(&self.menu_focus, cx);
         cx.notify();
+    }
+
+    fn toggle_menu(&mut self, kind: MenuKind, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_actions() {
+            return;
+        }
+        match toggle_menu_kind(self.open_menu, kind) {
+            Some(next) => self.show_menu(next, false, window, cx),
+            None => self.dismiss_menu(window, cx),
+        }
     }
 
     fn dismiss_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_menu.take().is_some() {
+            self.menu_highlight = None;
+            self.menu_scroll = ScrollHandle::new();
             if self.dialog.is_none() && !self.picker_busy {
                 self.refocus_editor(window, cx);
             }
@@ -6855,19 +7443,99 @@ impl Editor {
         }
     }
 
-    fn on_dismiss_menu(&mut self, _: &DismissMenu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.is_some() {
+    /// F10: closes an open menu or opens the File menu with its first
+    /// actionable row highlighted. Ignored while a dialog or file picker owns
+    /// the interaction.
+    fn on_toggle_menu_bar(
+        &mut self,
+        _: &ToggleMenuBar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog.is_some() || self.picker_busy {
             return;
         }
         if self.open_menu.is_some() {
             self.dismiss_menu(window, cx);
             return;
         }
-        // Escape with the find panel open (editor, field or panel control
-        // focused) closes the panel and returns focus to the editor.
-        if self.active_find_open() {
-            let active = self.active;
-            self.close_find_panel(active, window, cx);
+        self.show_menu(MenuKind::File, true, window, cx);
+    }
+
+    fn on_menu_up(&mut self, _: &MenuUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_menu_highlight(false, cx);
+    }
+
+    fn on_menu_down(&mut self, _: &MenuDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_menu_highlight(true, cx);
+    }
+
+    fn move_menu_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(kind) = self.open_menu else {
+            return;
+        };
+        let rows = self.menu_rows(kind);
+        let next = next_menu_row(&rows, self.menu_highlight, down);
+        if let Some(index) = next {
+            self.menu_highlight = Some(index);
+            self.menu_scroll.scroll_to_item(index);
+        } else {
+            self.menu_highlight = None;
+        }
+        cx.notify();
+    }
+
+    fn on_menu_left(&mut self, _: &MenuLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_menu(false, window, cx);
+    }
+
+    fn on_menu_right(&mut self, _: &MenuRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_menu(true, window, cx);
+    }
+
+    fn switch_menu(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kind) = self.open_menu else {
+            return;
+        };
+        let next = adjacent_menu_kind(kind, forward);
+        self.show_menu(next, true, window, cx);
+    }
+
+    fn on_menu_activate(&mut self, _: &MenuActivate, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kind) = self.open_menu else {
+            return;
+        };
+        let Some(index) = self.menu_highlight else {
+            return;
+        };
+        let rows = self.menu_rows(kind);
+        let Some(action) = menu_row_action(&rows, index) else {
+            return;
+        };
+        self.activate_menu(action, window, cx);
+    }
+
+    fn on_dismiss_menu(&mut self, _: &DismissMenu, window: &mut Window, cx: &mut Context<Self>) {
+        match root_escape_target(
+            self.dialog.is_some(),
+            self.open_menu.is_some(),
+            self.active_find_open(),
+            self.session_notice.is_some(),
+        ) {
+            EscapeTarget::Dialog | EscapeTarget::None => {}
+            EscapeTarget::Menu => self.dismiss_menu(window, cx),
+            EscapeTarget::Find => {
+                // Escape with the find panel open (editor, field or panel
+                // control focused) closes the panel and returns focus to the
+                // editor.
+                let active = self.active;
+                self.close_find_panel(active, window, cx);
+            }
+            EscapeTarget::Notice => {
+                if self.session_notice.take().is_some() {
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -6945,9 +7613,11 @@ impl Editor {
     fn activate_menu(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_use_document_actions() {
             self.open_menu = None;
+            self.menu_highlight = None;
             return;
         }
         self.open_menu = None;
+        self.menu_highlight = None;
 
         match action {
             MenuAction::FileNew => self.new_document(window, cx),
@@ -8010,6 +8680,315 @@ mod tests {
         assert_eq!(
             recovery_snapshot_name(Language::Ru, None),
             "Несохранённый документ"
+        );
+    }
+
+    fn test_menu_item(label: &str, action: MenuAction, disabled: bool) -> MenuRow {
+        MenuRow::Item {
+            label: label.to_string(),
+            shortcut: None,
+            action,
+            checkable: false,
+            checked: false,
+            disabled,
+        }
+    }
+
+    #[test]
+    fn menu_row_navigation_skips_non_actionable_rows_and_wraps() {
+        let rows = vec![
+            MenuRow::Section("section"),
+            test_menu_item("new", MenuAction::FileNew, false),
+            MenuRow::Separator,
+            test_menu_item("disabled", MenuAction::FileOpen, true),
+            test_menu_item("save", MenuAction::FileSave, false),
+            MenuRow::Separator,
+        ];
+        // From no highlight: forward starts at the first actionable row and
+        // backward at the last one.
+        assert_eq!(next_menu_row(&rows, None, true), Some(1));
+        assert_eq!(next_menu_row(&rows, None, false), Some(4));
+        // Forward skips separators and disabled rows, wrapping at the end.
+        assert_eq!(next_menu_row(&rows, Some(1), true), Some(4));
+        assert_eq!(next_menu_row(&rows, Some(4), true), Some(1));
+        // Backward skips and wraps the same way.
+        assert_eq!(next_menu_row(&rows, Some(4), false), Some(1));
+        assert_eq!(next_menu_row(&rows, Some(1), false), Some(4));
+        // Stale non-actionable current positions scan to a valid row.
+        assert_eq!(next_menu_row(&rows, Some(2), true), Some(4));
+        assert_eq!(next_menu_row(&rows, Some(2), false), Some(1));
+        // A single actionable row keeps the highlight on itself.
+        let single = vec![
+            MenuRow::Separator,
+            test_menu_item("only", MenuAction::About, false),
+            MenuRow::Separator,
+        ];
+        assert_eq!(next_menu_row(&single, None, true), Some(1));
+        assert_eq!(next_menu_row(&single, Some(1), true), Some(1));
+        assert_eq!(next_menu_row(&single, Some(1), false), Some(1));
+        // No actionable rows.
+        let none = vec![
+            MenuRow::Section("section"),
+            test_menu_item("off", MenuAction::FileExit, true),
+        ];
+        assert_eq!(next_menu_row(&none, None, true), None);
+        assert_eq!(next_menu_row(&none, Some(1), true), None);
+        assert_eq!(next_menu_row(&[], None, true), None);
+        // Activation re-checks the enabled state and ignores non-items.
+        assert_eq!(menu_row_action(&rows, 1), Some(MenuAction::FileNew));
+        assert_eq!(menu_row_action(&rows, 3), None);
+        assert_eq!(menu_row_action(&rows, 2), None);
+        assert_eq!(menu_row_action(&rows, 99), None);
+    }
+
+    #[test]
+    fn menu_kind_cycle_and_toggle_wrap() {
+        assert_eq!(adjacent_menu_kind(MenuKind::File, true), MenuKind::Edit);
+        assert_eq!(adjacent_menu_kind(MenuKind::Edit, true), MenuKind::View);
+        assert_eq!(adjacent_menu_kind(MenuKind::View, true), MenuKind::Settings);
+        assert_eq!(adjacent_menu_kind(MenuKind::Settings, true), MenuKind::File);
+        assert_eq!(
+            adjacent_menu_kind(MenuKind::File, false),
+            MenuKind::Settings
+        );
+        assert_eq!(
+            adjacent_menu_kind(MenuKind::Settings, false),
+            MenuKind::View
+        );
+        assert_eq!(toggle_menu_kind(None, MenuKind::View), Some(MenuKind::View));
+        assert_eq!(toggle_menu_kind(Some(MenuKind::View), MenuKind::View), None);
+        assert_eq!(
+            toggle_menu_kind(Some(MenuKind::View), MenuKind::Edit),
+            Some(MenuKind::Edit)
+        );
+    }
+
+    #[test]
+    fn recovery_focus_step_cycles_enabled_controls_and_clamps() {
+        use RecoveryControl::*;
+        assert_eq!(recovery_control_index(Restore), 0);
+        assert_eq!(recovery_control_index(Delete), 1);
+        assert_eq!(recovery_control_index(Refresh), 2);
+        assert_eq!(recovery_control_index(Close), 3);
+        assert!(recovery_control_enabled(Refresh, false));
+        assert!(recovery_control_enabled(Close, false));
+        assert!(!recovery_control_enabled(Restore, false));
+        assert!(!recovery_control_enabled(Delete, false));
+        assert!(recovery_control_enabled(Restore, true));
+        assert!(recovery_control_enabled(Delete, true));
+
+        // With a dead selection all four controls participate in the cycle.
+        assert_eq!(recovery_focus_step(None, true, true), Some(Restore));
+        assert_eq!(recovery_focus_step(None, false, true), Some(Close));
+        assert_eq!(recovery_focus_step(Some(Restore), true, true), Some(Delete));
+        assert_eq!(recovery_focus_step(Some(Delete), true, true), Some(Refresh));
+        assert_eq!(recovery_focus_step(Some(Refresh), true, true), Some(Close));
+        assert_eq!(recovery_focus_step(Some(Close), true, true), Some(Restore));
+        assert_eq!(recovery_focus_step(Some(Restore), false, true), Some(Close));
+        assert_eq!(recovery_focus_step(Some(Close), false, true), Some(Refresh));
+        // Without a dead selection Restore/Delete are skipped.
+        assert_eq!(recovery_focus_step(None, true, false), Some(Refresh));
+        assert_eq!(recovery_focus_step(None, false, false), Some(Close));
+        assert_eq!(recovery_focus_step(Some(Refresh), true, false), Some(Close));
+        assert_eq!(recovery_focus_step(Some(Close), true, false), Some(Refresh));
+        assert_eq!(
+            recovery_focus_step(Some(Refresh), false, false),
+            Some(Close)
+        );
+        assert_eq!(
+            recovery_focus_step(Some(Close), false, false),
+            Some(Refresh)
+        );
+        // A disabled current control moves to the next/previous enabled one.
+        assert_eq!(
+            recovery_focus_step(Some(Restore), true, false),
+            Some(Refresh)
+        );
+        assert_eq!(
+            recovery_focus_step(Some(Restore), false, false),
+            Some(Close)
+        );
+
+        // Clamping clears Restore/Delete when the dead selection goes away.
+        assert_eq!(recovery_focus_clamped(Some(Restore), true), Some(Restore));
+        assert_eq!(recovery_focus_clamped(Some(Delete), true), Some(Delete));
+        assert_eq!(recovery_focus_clamped(Some(Delete), false), None);
+        assert_eq!(recovery_focus_clamped(Some(Restore), false), None);
+        assert_eq!(recovery_focus_clamped(Some(Refresh), false), Some(Refresh));
+        assert_eq!(recovery_focus_clamped(Some(Close), false), Some(Close));
+        assert_eq!(recovery_focus_clamped(None, true), None);
+    }
+
+    #[test]
+    fn recovery_manager_state_clamps_focus_after_selection_loss() {
+        let dir = Path::new(r"C:\r");
+        let dead =
+            recovery::manager_snapshots(vec![snapshot_record(10, 1, 500)], dir, 99, |_| false);
+        let mut state = RecoveryManagerState {
+            entries: dead,
+            selected: Some(0),
+            error: None,
+            stack_start: 0,
+            focus: Some(RecoveryControl::Delete),
+        };
+        assert!(state.has_dead_selection());
+        state.focus = recovery_focus_clamped(state.focus, state.has_dead_selection());
+        assert_eq!(state.focus, Some(RecoveryControl::Delete));
+        // Deleting the only dead row clears the selection and the focus.
+        state.selected = None;
+        assert!(!state.has_dead_selection());
+        state.focus = recovery_focus_clamped(state.focus, state.has_dead_selection());
+        assert_eq!(state.focus, None);
+        // Refresh/Close focus survives a lost selection.
+        let live =
+            recovery::manager_snapshots(vec![snapshot_record(10, 1, 500)], dir, 99, |_| true);
+        let mut state = RecoveryManagerState {
+            entries: live,
+            selected: None,
+            error: None,
+            stack_start: 0,
+            focus: Some(RecoveryControl::Refresh),
+        };
+        assert!(!state.has_dead_selection());
+        state.focus = recovery_focus_clamped(state.focus, state.has_dead_selection());
+        assert_eq!(state.focus, Some(RecoveryControl::Refresh));
+    }
+
+    #[test]
+    fn font_focus_cycles_follow_mode_limits_and_empty_list() {
+        use FontControl::*;
+        assert_eq!(font_controls(false), &FONT_FOLLOW_CONTROLS[..]);
+        assert_eq!(font_controls(true), &FONT_CUSTOM_CONTROLS[..]);
+        let min = fonts::DIALOG_MIN_SIZE;
+        let max = fonts::DIALOG_MAX_SIZE;
+        let mid = min + 1;
+        assert!(mid < max);
+
+        // Follow mode cycles Cancel <-> Apply in both directions.
+        assert_eq!(
+            font_focus_step(Cancel, true, false, false, mid, true),
+            Apply
+        );
+        assert_eq!(
+            font_focus_step(Apply, true, false, false, mid, true),
+            Cancel
+        );
+        assert_eq!(
+            font_focus_step(Cancel, false, false, false, mid, true),
+            Apply
+        );
+
+        // Custom mode order: Filter -> FontList -> SizeMinus -> SizePlus ->
+        // Cancel -> Apply -> Filter, and the reverse backwards.
+        let cycle = [
+            (Filter, FontList),
+            (FontList, SizeMinus),
+            (SizeMinus, SizePlus),
+            (SizePlus, Cancel),
+            (Cancel, Apply),
+            (Apply, Filter),
+        ];
+        for (from, to) in cycle {
+            assert_eq!(
+                font_focus_step(from, true, true, true, mid, true),
+                to,
+                "forward from {from:?}"
+            );
+            assert_eq!(
+                font_focus_step(to, false, true, true, mid, true),
+                from,
+                "backward from {to:?}"
+            );
+        }
+
+        // Size bounds disable the matching stepper.
+        assert_eq!(
+            font_focus_step(FontList, true, true, true, min, true),
+            SizePlus
+        );
+        assert_eq!(
+            font_focus_step(SizeMinus, true, true, true, max, true),
+            Cancel
+        );
+        assert_eq!(
+            font_focus_step(Cancel, false, true, true, max, true),
+            SizeMinus
+        );
+        // Empty font list disables FontList.
+        assert_eq!(
+            font_focus_step(Filter, true, true, false, mid, true),
+            SizeMinus
+        );
+        // Disabled Apply is skipped going forward and backward.
+        assert_eq!(
+            font_focus_step(Cancel, true, true, true, mid, false),
+            Filter
+        );
+        assert_eq!(
+            font_focus_step(Filter, false, true, true, mid, false),
+            Cancel
+        );
+
+        // Mode switch clears a custom-only focus and keeps shared controls.
+        assert_eq!(font_focus_clamped(Filter, false, true, mid, true), Cancel);
+        assert_eq!(font_focus_clamped(FontList, false, true, mid, true), Cancel);
+        assert_eq!(
+            font_focus_clamped(SizeMinus, false, true, mid, true),
+            Cancel
+        );
+        assert_eq!(font_focus_clamped(SizePlus, false, true, mid, true), Cancel);
+        assert_eq!(font_focus_clamped(Apply, false, false, mid, true), Apply);
+        assert_eq!(font_focus_clamped(Cancel, false, false, mid, true), Cancel);
+        assert_eq!(font_focus_clamped(Filter, true, true, mid, true), Filter);
+        assert_eq!(font_focus_clamped(FontList, true, false, mid, true), Cancel);
+        assert_eq!(font_focus_clamped(SizePlus, true, true, max, true), Cancel);
+
+        assert!(!font_control_enabled(Filter, false, true, mid, true));
+        assert!(font_control_enabled(Filter, true, false, mid, true));
+        assert!(!font_control_enabled(FontList, true, false, mid, true));
+        assert!(font_control_enabled(FontList, true, true, mid, true));
+        assert!(!font_control_enabled(SizeMinus, true, true, min, true));
+        assert!(font_control_enabled(SizeMinus, true, true, min + 1, true));
+        assert!(!font_control_enabled(SizePlus, true, true, max, true));
+        assert!(font_control_enabled(SizePlus, true, true, max - 1, true));
+        assert!(!font_control_enabled(Apply, true, true, mid, false));
+        assert!(font_control_enabled(Apply, true, true, mid, true));
+        assert!(font_control_enabled(Cancel, false, false, mid, false));
+    }
+
+    #[test]
+    fn root_escape_precedence_prefers_dialog_then_menu_then_find_then_notice() {
+        assert_eq!(
+            root_escape_target(true, true, true, true),
+            EscapeTarget::Dialog
+        );
+        assert_eq!(
+            root_escape_target(false, true, true, true),
+            EscapeTarget::Menu
+        );
+        assert_eq!(
+            root_escape_target(false, false, true, true),
+            EscapeTarget::Find
+        );
+        assert_eq!(
+            root_escape_target(false, false, false, true),
+            EscapeTarget::Notice
+        );
+        assert_eq!(
+            root_escape_target(false, false, false, false),
+            EscapeTarget::None
+        );
+        assert_eq!(
+            root_escape_target(true, false, false, false),
+            EscapeTarget::Dialog
+        );
+        assert_eq!(
+            root_escape_target(false, true, false, false),
+            EscapeTarget::Menu
+        );
+        assert_eq!(
+            root_escape_target(false, false, true, false),
+            EscapeTarget::Find
         );
     }
 }
