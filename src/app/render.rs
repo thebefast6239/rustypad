@@ -2210,7 +2210,14 @@ impl Editor {
                 let name = recovery_snapshot_name(l, entry.record.original_path.as_deref());
                 let path_text = entry.record.original_path.clone().unwrap_or_default();
                 let when = i18n::format_snapshot_time_ms(l, entry.record.saved_at_ms);
-                let row_label = format!("{name}, {when}");
+                let row_label = if live {
+                    format!(
+                        "{name}, {when}, {}",
+                        i18n::text(l, Key::RecoverySnapshotLive)
+                    )
+                } else {
+                    format!("{name}, {when}")
+                };
                 let button_description = row_label.clone();
                 let mut row = div()
                     .id(("recovery-row", index as u64))

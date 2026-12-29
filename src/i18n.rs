@@ -376,8 +376,6 @@ pub enum Key {
     A11yDismissNotice,
     /// Accessible name for the find panel's close button.
     A11yCloseFind,
-    /// Generic accessible name for document text.
-    A11yDocumentText,
     /// Accessible name for decreasing the editor font size.
     A11yDecreaseFontSize,
     /// Accessible name for increasing the editor font size.
@@ -545,7 +543,6 @@ impl Key {
         Key::A11yScrollTabsRight,
         Key::A11yDismissNotice,
         Key::A11yCloseFind,
-        Key::A11yDocumentText,
         Key::A11yDecreaseFontSize,
         Key::A11yIncreaseFontSize,
         Key::A11yChangeEncoding,
@@ -929,8 +926,6 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, A11yDismissNotice) => "Скрыть уведомление",
         (En, A11yCloseFind) => "Close find panel",
         (Ru, A11yCloseFind) => "Закрыть панель поиска",
-        (En, A11yDocumentText) => "Document text",
-        (Ru, A11yDocumentText) => "Текст документа",
         (En, A11yDecreaseFontSize) => "Decrease font size",
         (Ru, A11yDecreaseFontSize) => "Уменьшить размер шрифта",
         (En, A11yIncreaseFontSize) => "Increase font size",
@@ -2393,7 +2388,6 @@ mod tests {
             Key::A11yScrollTabsRight,
             Key::A11yDismissNotice,
             Key::A11yCloseFind,
-            Key::A11yDocumentText,
             Key::A11yDecreaseFontSize,
             Key::A11yIncreaseFontSize,
             Key::A11yChangeEncoding,

@@ -375,6 +375,28 @@ fn menu_row_action(rows: &[MenuRow], index: usize) -> Option<MenuAction> {
     }
 }
 
+/// Row activated by Enter/Space for the current menu highlight. Mouse-opened
+/// menus start with no highlight and activate the first actionable row, the
+/// same row a first Down press would highlight. A highlighted non-actionable
+/// row never activates anything.
+fn menu_activation_index(rows: &[MenuRow], highlight: Option<usize>) -> Option<usize> {
+    match highlight {
+        Some(index) => menu_row_actionable(rows.get(index)?).then_some(index),
+        None => next_menu_row(rows, None, true),
+    }
+}
+
+/// Whether a just-activated menu should return focus to the editor: only when
+/// the closing popup still owns focus (the action did not move it elsewhere)
+/// and no dialog or file picker is active.
+fn menu_activation_should_refocus_editor(
+    menu_focused: bool,
+    dialog_open: bool,
+    picker_busy: bool,
+) -> bool {
+    menu_focused && !dialog_open && !picker_busy
+}
+
 /// Label for a recent-file menu row. Missing entries append the localized
 /// "(not found)" suffix; the name itself is shortened further so the suffix
 /// stays intact inside the File menu width.
@@ -602,16 +624,6 @@ const RECOVERY_CONTROLS: [RecoveryControl; 4] = [
     RecoveryControl::Close,
 ];
 
-/// Position of `control` in [`RECOVERY_CONTROLS`].
-fn recovery_control_index(control: RecoveryControl) -> usize {
-    match control {
-        RecoveryControl::Restore => 0,
-        RecoveryControl::Delete => 1,
-        RecoveryControl::Refresh => 2,
-        RecoveryControl::Close => 3,
-    }
-}
-
 /// Whether a manager control is enabled: Restore and Delete need a selected
 /// dead-owner snapshot; Refresh and Close are always available.
 fn recovery_control_enabled(control: RecoveryControl, has_dead_selection: bool) -> bool {
@@ -621,28 +633,45 @@ fn recovery_control_enabled(control: RecoveryControl, has_dead_selection: bool) 
     }
 }
 
-/// Next/previous enabled manager control for Tab/Shift+Tab. `None` means the
-/// row list currently holds focus: forward moves to the first enabled control,
-/// backward to the last enabled one. Controls cycle forever (never back to the
-/// list) and disabled controls are skipped.
+/// Next/previous enabled manager stop for Tab/Shift+Tab. `None` represents the
+/// row list: it is a stop only while a dead-owner row is selected, so the cycle
+/// is `None (row list) → Restore → Delete → Refresh → Close → None` with a dead
+/// selection and `Refresh ↔ Close` without one. Disabled stops are skipped; a
+/// stale current stop enters the cycle at the first/last enabled stop.
 fn recovery_focus_step(
     current: Option<RecoveryControl>,
     forward: bool,
     has_dead_selection: bool,
 ) -> Option<RecoveryControl> {
-    let order: Vec<usize> = (0..RECOVERY_CONTROLS.len()).collect();
-    let current_index = current.map(recovery_control_index).unwrap_or(usize::MAX);
-    let next = next_enabled_control(&order, current_index, forward, |index| {
-        RECOVERY_CONTROLS
-            .get(index)
-            .is_some_and(|control| recovery_control_enabled(*control, has_dead_selection))
-    });
-    RECOVERY_CONTROLS.get(next).copied()
+    let mut stops: Vec<Option<RecoveryControl>> = Vec::with_capacity(RECOVERY_CONTROLS.len() + 1);
+    if has_dead_selection {
+        stops.push(None);
+    }
+    for control in RECOVERY_CONTROLS {
+        if recovery_control_enabled(control, has_dead_selection) {
+            stops.push(Some(control));
+        }
+    }
+    let Some(current_index) = stops.iter().position(|stop| *stop == current) else {
+        return if forward {
+            stops.first().copied().flatten()
+        } else {
+            stops.last().copied().flatten()
+        };
+    };
+    let len = stops.len();
+    let next = if forward {
+        (current_index + 1) % len
+    } else {
+        (current_index + len - 1) % len
+    };
+    stops.get(next).copied().flatten()
 }
 
 /// Clears a Restore/Delete virtual focus when the list no longer has a selected
 /// dead-owner row (for example after Refresh or Delete removed the last one).
-/// Refresh and Close stay focused.
+/// The clamped stop becomes the row list (`None`); Refresh and Close stay
+/// focused.
 fn recovery_focus_clamped(
     focus: Option<RecoveryControl>,
     has_dead_selection: bool,
@@ -2194,6 +2223,9 @@ impl Editor {
             return;
         }
         if self.active == tab_id {
+            // Dismiss any open menu first so it is not left visible but
+            // unfocused when the click returns focus to the editor.
+            self.dismiss_menu(window, cx);
             self.refocus_editor(window, cx);
             cx.notify();
         } else {
@@ -4031,8 +4063,9 @@ impl Editor {
         cx.notify();
     }
 
-    /// Moves the manager's virtual focus one control forward or backward via
-    /// Tab/Shift+Tab, skipping disabled controls.
+    /// Moves the manager's virtual focus one stop forward or backward via
+    /// Tab/Shift+Tab, skipping disabled stops. The row list (`None`) is part of
+    /// the cycle while a dead-owner row is selected.
     fn recovery_manager_focus_move(
         &mut self,
         forward: bool,
@@ -5612,12 +5645,34 @@ impl Editor {
                 // visible, otherwise it clears until Enter/click/arrows pick.
                 dialog.selected_row = fonts::row_for_family(&dialog.rows, &dialog.family);
                 dialog.sync_window();
+                // Filtering can empty the list and disable FontList; keep
+                // virtual focus on a control enabled in the current mode.
+                let has_font_rows = fonts::first_font_row(&dialog.rows).is_some();
+                let apply_enabled =
+                    !dialog.custom || fonts::normalize_override_family(&dialog.family).is_some();
+                dialog.focus = font_focus_clamped(
+                    dialog.focus,
+                    dialog.custom,
+                    has_font_rows,
+                    dialog.size,
+                    apply_enabled,
+                );
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
                 self.select_first_font_row(cx);
             }
-            InputEvent::Focus | InputEvent::Blur => {}
+            InputEvent::Focus => {
+                // Clicking into the search field moves virtual focus there so
+                // Tab continues from the field and the ring follows real focus.
+                if let Some(dialog) = self.font_dialog.as_mut()
+                    && dialog.custom
+                {
+                    dialog.focus = FontControl::Filter;
+                    cx.notify();
+                }
+            }
+            InputEvent::Blur => {}
         }
     }
 
@@ -5650,6 +5705,7 @@ impl Editor {
         dialog.family = name;
         dialog.selected_row = Some(index);
         dialog.custom_edited = true;
+        dialog.focus = FontControl::FontList;
         dialog.sync_window();
         window.focus(&self.dialog_focus, cx);
         cx.notify();
@@ -5803,6 +5859,11 @@ impl Editor {
         };
         dialog.size = next;
         dialog.custom_edited = true;
+        dialog.focus = if increment {
+            FontControl::SizePlus
+        } else {
+            FontControl::SizeMinus
+        };
         window.focus(&self.dialog_focus, cx);
         cx.notify();
     }
@@ -7288,11 +7349,15 @@ impl Editor {
         if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
             return;
         }
-        let Some(index) = self
-            .recovery_manager
-            .as_ref()
-            .and_then(|state| state.selected)
-        else {
+        let Some(state) = self.recovery_manager.as_ref() else {
+            return;
+        };
+        // Delete opens the confirmation only while the row list itself holds
+        // virtual focus; on Restore/Delete/Refresh/Close it does nothing.
+        if state.focus.is_some() {
+            return;
+        }
+        let Some(index) = state.selected else {
             return;
         };
         self.open_recovery_delete_confirm(index, window, cx);
@@ -7505,10 +7570,10 @@ impl Editor {
         let Some(kind) = self.open_menu else {
             return;
         };
-        let Some(index) = self.menu_highlight else {
+        let rows = self.menu_rows(kind);
+        let Some(index) = menu_activation_index(&rows, self.menu_highlight) else {
             return;
         };
-        let rows = self.menu_rows(kind);
         let Some(action) = menu_row_action(&rows, index) else {
             return;
         };
@@ -7610,10 +7675,27 @@ impl Editor {
         }
     }
 
+    /// Returns focus from a just-closed menu popup to the editor when the
+    /// popup still owns focus (the action did not move it to a dialog, file
+    /// picker, find field or editor) and no dialog or picker is active. Without
+    /// this, actions that leave focus untouched would leave GPUI dispatching
+    /// keys to the removed popup node.
+    fn refocus_after_menu_activation(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if menu_activation_should_refocus_editor(
+            self.menu_focus.is_focused(window),
+            self.dialog.is_some(),
+            self.picker_busy,
+        ) {
+            self.refocus_editor(window, cx);
+        }
+    }
+
     fn activate_menu(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_use_document_actions() {
             self.open_menu = None;
             self.menu_highlight = None;
+            self.refocus_after_menu_activation(window, cx);
+            cx.notify();
             return;
         }
         self.open_menu = None;
@@ -7686,6 +7768,7 @@ impl Editor {
             MenuAction::TextDefaults => self.open_dialog(Dialog::TextDefaults, window, cx),
             MenuAction::About => self.open_dialog(Dialog::About, window, cx),
         }
+        self.refocus_after_menu_activation(window, cx);
         cx.notify();
     }
 
@@ -8739,6 +8822,25 @@ mod tests {
         assert_eq!(menu_row_action(&rows, 3), None);
         assert_eq!(menu_row_action(&rows, 2), None);
         assert_eq!(menu_row_action(&rows, 99), None);
+        // Enter/Space on a mouse-opened menu (no highlight) activates the
+        // first actionable row; highlighted non-actionable rows stay inert.
+        assert_eq!(menu_activation_index(&rows, None), Some(1));
+        assert_eq!(menu_activation_index(&rows, Some(1)), Some(1));
+        assert_eq!(menu_activation_index(&rows, Some(4)), Some(4));
+        assert_eq!(menu_activation_index(&rows, Some(0)), None);
+        assert_eq!(menu_activation_index(&rows, Some(2)), None);
+        assert_eq!(menu_activation_index(&rows, Some(3)), None);
+        assert_eq!(menu_activation_index(&rows, Some(99)), None);
+        assert_eq!(menu_activation_index(&none, None), None);
+    }
+
+    #[test]
+    fn menu_activation_refocuses_only_without_dialog_or_picker() {
+        assert!(menu_activation_should_refocus_editor(true, false, false));
+        assert!(!menu_activation_should_refocus_editor(false, false, false));
+        assert!(!menu_activation_should_refocus_editor(true, true, false));
+        assert!(!menu_activation_should_refocus_editor(true, false, true));
+        assert!(!menu_activation_should_refocus_editor(false, true, true));
     }
 
     #[test]
@@ -8766,10 +8868,7 @@ mod tests {
     #[test]
     fn recovery_focus_step_cycles_enabled_controls_and_clamps() {
         use RecoveryControl::*;
-        assert_eq!(recovery_control_index(Restore), 0);
-        assert_eq!(recovery_control_index(Delete), 1);
-        assert_eq!(recovery_control_index(Refresh), 2);
-        assert_eq!(recovery_control_index(Close), 3);
+        assert_eq!(RECOVERY_CONTROLS, [Restore, Delete, Refresh, Close]);
         assert!(recovery_control_enabled(Refresh, false));
         assert!(recovery_control_enabled(Close, false));
         assert!(!recovery_control_enabled(Restore, false));
@@ -8777,16 +8876,26 @@ mod tests {
         assert!(recovery_control_enabled(Restore, true));
         assert!(recovery_control_enabled(Delete, true));
 
-        // With a dead selection all four controls participate in the cycle.
+        // With a dead selection the row list (None) is part of the cycle:
+        // None -> Restore -> Delete -> Refresh -> Close -> None, both ways.
         assert_eq!(recovery_focus_step(None, true, true), Some(Restore));
         assert_eq!(recovery_focus_step(None, false, true), Some(Close));
         assert_eq!(recovery_focus_step(Some(Restore), true, true), Some(Delete));
         assert_eq!(recovery_focus_step(Some(Delete), true, true), Some(Refresh));
         assert_eq!(recovery_focus_step(Some(Refresh), true, true), Some(Close));
-        assert_eq!(recovery_focus_step(Some(Close), true, true), Some(Restore));
-        assert_eq!(recovery_focus_step(Some(Restore), false, true), Some(Close));
+        assert_eq!(recovery_focus_step(Some(Close), true, true), None);
         assert_eq!(recovery_focus_step(Some(Close), false, true), Some(Refresh));
-        // Without a dead selection Restore/Delete are skipped.
+        assert_eq!(
+            recovery_focus_step(Some(Refresh), false, true),
+            Some(Delete)
+        );
+        assert_eq!(
+            recovery_focus_step(Some(Delete), false, true),
+            Some(Restore)
+        );
+        assert_eq!(recovery_focus_step(Some(Restore), false, true), None);
+        // Without a dead selection the row list and Restore/Delete are
+        // skipped; Refresh and Close cycle in both directions.
         assert_eq!(recovery_focus_step(None, true, false), Some(Refresh));
         assert_eq!(recovery_focus_step(None, false, false), Some(Close));
         assert_eq!(recovery_focus_step(Some(Refresh), true, false), Some(Close));
@@ -8808,6 +8917,11 @@ mod tests {
             recovery_focus_step(Some(Restore), false, false),
             Some(Close)
         );
+        assert_eq!(
+            recovery_focus_step(Some(Delete), true, false),
+            Some(Refresh)
+        );
+        assert_eq!(recovery_focus_step(Some(Delete), false, false), Some(Close));
 
         // Clamping clears Restore/Delete when the dead selection goes away.
         assert_eq!(recovery_focus_clamped(Some(Restore), true), Some(Restore));
@@ -8839,6 +8953,9 @@ mod tests {
         assert!(!state.has_dead_selection());
         state.focus = recovery_focus_clamped(state.focus, state.has_dead_selection());
         assert_eq!(state.focus, None);
+        // From the clamped row list, Tab re-enters the control cycle.
+        state.focus = recovery_focus_step(state.focus, true, state.has_dead_selection());
+        assert_eq!(state.focus, Some(RecoveryControl::Refresh));
         // Refresh/Close focus survives a lost selection.
         let live =
             recovery::manager_snapshots(vec![snapshot_record(10, 1, 500)], dir, 99, |_| true);
@@ -8940,7 +9057,14 @@ mod tests {
         assert_eq!(font_focus_clamped(Apply, false, false, mid, true), Apply);
         assert_eq!(font_focus_clamped(Cancel, false, false, mid, true), Cancel);
         assert_eq!(font_focus_clamped(Filter, true, true, mid, true), Filter);
+        // An empty filter result disables FontList but keeps Filter usable.
         assert_eq!(font_focus_clamped(FontList, true, false, mid, true), Cancel);
+        assert_eq!(
+            font_focus_clamped(FontList, true, true, mid, true),
+            FontList
+        );
+        assert_eq!(font_focus_clamped(Filter, true, false, mid, true), Filter);
+        assert_eq!(font_focus_clamped(Apply, true, true, mid, false), Cancel);
         assert_eq!(font_focus_clamped(SizePlus, true, true, max, true), Cancel);
 
         assert!(!font_control_enabled(Filter, false, true, mid, true));
