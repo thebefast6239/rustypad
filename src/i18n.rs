@@ -3107,6 +3107,45 @@ mod tests {
     }
 
     #[test]
+    fn discard_button_uses_explicit_destructive_wording() {
+        // Locales whose reviewed `ButtonDiscard` is an explicit discard or
+        // throw-away word that differs from that locale's `ButtonDelete` term
+        // (for example English "Discard"). Every other locale must label the
+        // irreversible snapshot deletion with its `ButtonDelete` term. No
+        // locale may make the destructive button read like Cancel or Not Now.
+        const CLEAR_DISCARD_WORDS: &[&str] = &[
+            "ca", "cs-CZ", "en", "en-GB", "es-419", "es-ES", "fa-IR", "fil-PH", "hr-HR", "id-ID",
+            "ja-JP", "km-KH", "ko-KR", "ms-MY", "pt-BR", "pt-PT", "sk-SK", "sq-AL", "sr-Cyrl",
+            "th-TH", "tr", "vi", "zh-Hans", "zh-Hant",
+        ];
+        for &(language, code, _) in LOCALE_FILES {
+            let discard = text(language, Key::ButtonDiscard);
+            let delete = text(language, Key::ButtonDelete);
+            let cancel = text(language, Key::ButtonCancel);
+            let not_now = text(language, Key::ButtonNotNow);
+            assert_ne!(
+                discard, cancel,
+                "{code}: ButtonDiscard must not read as Cancel"
+            );
+            assert_ne!(
+                discard, not_now,
+                "{code}: ButtonDiscard must not read as Not Now"
+            );
+            if CLEAR_DISCARD_WORDS.contains(&code) {
+                assert_ne!(
+                    discard, delete,
+                    "{code}: allowlisted explicit discard word expected"
+                );
+            } else {
+                assert_eq!(
+                    discard, delete,
+                    "{code}: ButtonDiscard must use the locale ButtonDelete term"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn unregistered_languages_and_broken_tables_fall_back_to_english() {
         // A synthetic registration table with only English stands in for a
         // future language that has no locale file yet: lookups return `None`

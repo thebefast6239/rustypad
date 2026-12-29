@@ -89,7 +89,11 @@ cannot change language mid-dialog (close and reopen it).
   `{label}`. Brand names (`rustypad`, `RustyFiles`, `Windows`), encoding names and filter patterns stay
   unchanged; the safety glossary keeps action terms consistent and preserves safety-message meaning.
   `ButtonDiscard` (the Recovered dialog's button that irreversibly deletes the recovery snapshot) uses
-  each locale's `ButtonDelete` term, so a destructive action is never labelled "Ignore"/"Cancel"/"Reject".
+  the locale's `ButtonDelete` term wherever a literal discard translation could read as
+  "Ignore"/"Cancel"/"Reject" (e.g. de `Löschen`, fr `Supprimer`, he `מחק`, ar `حذف`, uk `Видалити`,
+  pl `Usuń`); the remaining locales keep a reviewed explicit discard/throw-away word (e.g. English
+  `Discard`; the allowlist is pinned by the `discard_button_uses_explicit_destructive_wording` test),
+  and never `ButtonCancel` or `ButtonNotNow`.
 - Plurals use `One`/`Few`/`Other` (`ReplaceAll*`, `EncodingNotRepresentable*`, `SaveErrorUnrepresentable*`).
   English and most languages use `One` for exactly 1. Seven three-form languages (`ru-RU`, `uk-UA`,
   `be-BY`, `sr-Cyrl`, `hr-HR`, `lt-LT`, `lv-LV`) use the Slavic/Baltic rule: `One` for n%10 == 1 and
