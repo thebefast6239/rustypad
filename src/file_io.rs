@@ -32,7 +32,7 @@ use std::os::windows::ffi::OsStrExt;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::encodings::{self, Detection, DetectionCandidate, UnrepresentableReport, format_sample};
+use crate::encodings::{self, Detection, DetectionCandidate, UnrepresentableReport};
 pub use crate::encodings::{LineEnding, TextEncoding};
 
 /// Largest raw file rustypad will load from disk (32 MiB).
@@ -177,72 +177,9 @@ pub enum ReadFileError {
 }
 
 impl ReadFileError {
-    /// Clear, user-facing explanation shown in the error dialog.
+    /// Clear, user-facing explanation shown in the error dialog (English).
     pub fn user_message(&self) -> String {
-        match self {
-            Self::NotFound(path) => format!(
-                "The file could not be found.\n\n{}\n\nIt may have been moved, renamed, or deleted.",
-                path.display()
-            ),
-            Self::PermissionDenied(path) => format!(
-                "rustypad does not have permission to open this file.\n\n{}\n\nCheck the file's permissions or choose another file.",
-                path.display()
-            ),
-            Self::IsDirectory(path) => {
-                format!(
-                    "This path is a folder, not a text file.\n\n{}",
-                    path.display()
-                )
-            }
-            Self::SymlinkLoop(path) => format!(
-                "This path is a symbolic link that points to itself or forms a loop.\n\n{}\n\nrustypad did not open the file and left the link and its targets untouched. Fix or remove the link in File Explorer and try again.",
-                path.display()
-            ),
-            Self::TooLarge { path, size } => {
-                crate::i18n::too_large_message(crate::i18n::Language::En, path, *size)
-            }
-            Self::TextTooLarge {
-                path,
-                text_bytes,
-                limit,
-            } => crate::i18n::text_too_large_message(
-                crate::i18n::Language::En,
-                path,
-                *text_bytes,
-                *limit,
-            ),
-            Self::Binary(path) => format!(
-                "This looks like a binary file, so rustypad did not open it.\n\n{}\n\nrustypad edits plain text only and will not risk damaging binary data.",
-                path.display()
-            ),
-            Self::UnsupportedEncoding { path, encoding } => format!(
-                "This file uses {encoding}, which rustypad does not support yet.\n\n{}\n\nThe file was not opened or converted. Save it as UTF-8 in another application and try again.",
-                path.display()
-            ),
-            Self::InvalidUtf8(path) => format!(
-                "This file is not valid UTF-8 and may use another encoding.\n\n{}\n\nrustypad did not open or convert it, so the original file is untouched.",
-                path.display()
-            ),
-            Self::EncodingChoice { path, .. } => format!(
-                "This file is not UTF-8 and uses a legacy or BOM-less UTF-16 encoding.\n\n{}\n\nChoose an encoding to open it. The file was not changed.",
-                path.display()
-            ),
-            Self::DecodeFailed { path, encoding } => format!(
-                "This file cannot be decoded with the chosen encoding ({}).\n\n{}\n\nThe file was not changed. Choose a different encoding and try again.",
-                encoding.label(),
-                path.display()
-            ),
-            Self::Cancelled => {
-                "Opening the file was cancelled.\n\nThe file was not loaded and was left untouched."
-                    .to_string()
-            }
-            Self::Io { path, message } => {
-                format!(
-                    "The file could not be read.\n\n{}\n\n{message}",
-                    path.display()
-                )
-            }
-        }
+        crate::i18n::read_error_message(crate::i18n::Language::En, self)
     }
 }
 
@@ -364,86 +301,9 @@ impl SaveError {
         }
     }
 
-    /// Clear, user-facing explanation shown in a dialog.
+    /// Clear, user-facing explanation shown in a dialog (English).
     pub fn user_message(&self) -> String {
-        match self {
-            Self::Conflict(ConflictKind::ModifiedExternally) => {
-                "The file changed on disk since you opened or last saved it.\n\nrustypad stopped before overwriting it. Choose Overwrite anyway to replace the newer version, Reload from disk to discard your edits in this window, or Cancel.".to_string()
-            }
-            Self::Conflict(ConflictKind::DeletedExternally) => {
-                "The file was moved or deleted outside rustypad.\n\nChoose Overwrite anyway to save it again at this location, or Cancel.".to_string()
-            }
-            Self::Conflict(ConflictKind::Appeared) => {
-                "A file already exists at this location.\n\nrustypad did not overwrite it. Choose Overwrite anyway to replace it, or Cancel.".to_string()
-            }
-            Self::Conflict(ConflictKind::Retargeted) => {
-                "The symbolic link now points to a different file than when this document was opened or last saved.\n\nrustypad did not write to the new target. Reload from Disk loads the current link target and discards your edits in this window; Cancel keeps your document open so you can use Save As to save it to another file.".to_string()
-            }
-            Self::IsDirectory(path) => {
-                format!("This path is a folder, not a file.\n\n{}", path.display())
-            }
-            Self::ReadOnly(path) => format!(
-                "This file is read-only.\n\n{}\n\nrustypad did not modify it. Clear the Read-only attribute in File Explorer or use Save As to write a new file.",
-                path.display()
-            ),
-            Self::PermissionDenied(path) => format!(
-                "rustypad does not have permission to save this file.\n\n{}\n\nThe file may be open in another application, or the folder may not allow writing. The original file was left untouched.",
-                path.display()
-            ),
-            Self::ParentMissing(path) => format!(
-                "The folder for this file does not exist.\n\n{}\n\nCreate the folder first or choose another location.",
-                path.display()
-            ),
-            Self::SymlinkLoop(path) => format!(
-                "This path is a symbolic link that points to itself or forms a loop.\n\n{}\n\nrustypad left the link and its targets untouched. Fix or remove the link in File Explorer and try again.",
-                path.display()
-            ),
-            Self::ReplaceRemoveFailed { path, temp } => format!(
-                "Windows could not remove the old file while replacing it (error 1175).\n\n{}\n\nWindows kept the target and replacement file names. Your new text was kept in this temporary file:\n{}\n\nThe original file was not changed. Check the folder and its permissions, then try saving again or use Save As to save to another location.",
-                path.display(),
-                display_path(temp)
-            ),
-            Self::ReplaceMoveFailed { path, temp } => format!(
-                "Windows could not move the replacement file into place (error 1176).\n\n{}\n\nYour new text was kept in this temporary file:\n{}\n\nBecause no backup file was requested, the original file at the path above may be missing or may still contain the old text. Check the folder before trying again, or use Save As to save your text to another file.",
-                path.display(),
-                display_path(temp)
-            ),
-            Self::ReplaceIncomplete { path, temp } => format!(
-                "Windows could not complete the file replacement (error 1177).\n\n{}\n\nYour new text was kept in this temporary file:\n{}\n\nWindows also renamed the original file somewhere in the same folder (its new name is not known). Check the folder before trying again or use Save As to save your text to another file.",
-                path.display(),
-                display_path(temp)
-            ),
-            Self::Unrepresentable {
-                path,
-                encoding,
-                count,
-                samples,
-            } => {
-                let noun = if *count == 1 {
-                    "character"
-                } else {
-                    "characters"
-                };
-                let sample_list = samples
-                    .iter()
-                    .map(|&c| format_sample(c))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let example = if sample_list.is_empty() {
-                    String::new()
-                } else {
-                    format!(", for example: {sample_list}")
-                };
-                format!(
-                    "The text contains {count} {noun} that cannot be saved in {}{example}. Nothing was saved, and the file on disk is unchanged.\n\n{}",
-                    encoding.label(),
-                    path.display()
-                )
-            }
-            Self::Io { path, message } => {
-                format!("The file could not be saved.\n\n{}\n\n{message}", path.display())
-            }
-        }
+        crate::i18n::save_error_message(crate::i18n::Language::En, self)
     }
 
     /// Whether a failure leaves the temporary file as the only kept copy of
