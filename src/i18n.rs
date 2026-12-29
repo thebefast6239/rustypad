@@ -84,6 +84,12 @@ pub enum Key {
     ItemNew,
     /// Open menu item.
     ItemOpen,
+    /// Recent files section header in the File menu.
+    RecentSection,
+    /// Clear Recent Files menu item.
+    RecentClear,
+    /// Suffix shown on a recent-file row whose file no longer exists.
+    RecentMissing,
     /// Save menu item.
     ItemSave,
     /// Save As menu item.
@@ -118,6 +124,8 @@ pub enum Key {
     ItemReplace,
     /// Word wrap menu item.
     ItemWordWrap,
+    /// Line numbers menu item.
+    ItemLineNumbers,
     /// About menu item.
     ItemAbout,
     TextDefaults,
@@ -232,6 +240,12 @@ pub enum Key {
     RecoveryCloseWarning,
     /// Couldn't open file title.
     ErrorOpenTitle,
+    /// File exceeds the size limit title.
+    ErrorTooLargeTitle,
+    /// Notice title when dropped folders were skipped.
+    DropFoldersTitle,
+    /// Notice title when a drop contained more files than the limit.
+    DropTooManyTitle,
     /// Couldn't save file title.
     ErrorSaveTitle,
     /// Couldn't reload file title.
@@ -329,6 +343,9 @@ impl Key {
         Key::MenuSettings,
         Key::ItemNew,
         Key::ItemOpen,
+        Key::RecentSection,
+        Key::RecentClear,
+        Key::RecentMissing,
         Key::ItemSave,
         Key::ItemSaveAs,
         Key::ItemSaveWithEncoding,
@@ -346,6 +363,7 @@ impl Key {
         Key::ItemFindPrevious,
         Key::ItemReplace,
         Key::ItemWordWrap,
+        Key::ItemLineNumbers,
         Key::ItemAbout,
         Key::TextDefaults,
         Key::DefaultsBody,
@@ -407,6 +425,9 @@ impl Key {
         Key::RecoveryDiscardFailed,
         Key::RecoveryCloseWarning,
         Key::ErrorOpenTitle,
+        Key::ErrorTooLargeTitle,
+        Key::DropFoldersTitle,
+        Key::DropTooManyTitle,
         Key::ErrorSaveTitle,
         Key::ErrorReloadTitle,
         Key::FileDialogErrorTitle,
@@ -470,6 +491,12 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, ItemNew) => "Создать",
         (En, ItemOpen) => "Open…",
         (Ru, ItemOpen) => "Открыть…",
+        (En, RecentSection) => "Recent files",
+        (Ru, RecentSection) => "Недавние файлы",
+        (En, RecentClear) => "Clear Recent Files",
+        (Ru, RecentClear) => "Очистить список недавних",
+        (En, RecentMissing) => "not found",
+        (Ru, RecentMissing) => "не найден",
         (En, ItemSave) => "Save",
         (Ru, ItemSave) => "Сохранить",
         (En, ItemSaveAs) => "Save As…",
@@ -504,6 +531,8 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, ItemReplace) => "Заменить…",
         (En, ItemWordWrap) => "Word Wrap",
         (Ru, ItemWordWrap) => "Перенос по словам",
+        (En, ItemLineNumbers) => "Line Numbers",
+        (Ru, ItemLineNumbers) => "Номера строк",
         (En, ItemAbout) => "About rustypad",
         (Ru, ItemAbout) => "О программе rustypad",
         (En, TextDefaults) => ".txt files in Windows",
@@ -666,6 +695,12 @@ pub fn text(language: Language, key: Key) -> &'static str {
         }
         (En, ErrorOpenTitle) => "Couldn't open file",
         (Ru, ErrorOpenTitle) => "Не удалось открыть файл",
+        (En, ErrorTooLargeTitle) => "File is too large to open",
+        (Ru, ErrorTooLargeTitle) => "Файл слишком большой",
+        (En, DropFoldersTitle) => "Folders were skipped",
+        (Ru, DropFoldersTitle) => "Папки пропущены",
+        (En, DropTooManyTitle) => "Too many files at once",
+        (Ru, DropTooManyTitle) => "Слишком много файлов",
         (En, ErrorSaveTitle) => "Couldn't save file",
         (Ru, ErrorSaveTitle) => "Не удалось сохранить файл",
         (En, ErrorReloadTitle) => "Couldn't reload file",
@@ -809,6 +844,32 @@ pub fn loading_progress(language: Language, done: u64, total: u64) -> String {
             "{} из {} МБ",
             format_megabytes(language, done),
             format_megabytes(language, total)
+        ),
+    }
+}
+
+/// Notice message shown after a drop when one or more folders were skipped.
+pub fn drop_folders_message(language: Language, count: usize) -> String {
+    match language {
+        Language::En => format!(
+            "Folders can't be opened in rustypad (skipped: {count}). Any dropped files were opened in tabs."
+        ),
+        Language::Ru => format!(
+            "Папки в rustypad открыть нельзя (пропущено: {count}). Файлы из перетаскивания, если они были, открыты во вкладках."
+        ),
+    }
+}
+
+/// Notice message shown after a drop when more files were dropped than the
+/// limit. `total_files` is the number of distinct files dropped (accepted plus
+/// excess); `max` is the limit of files that were opened.
+pub fn drop_too_many_message(language: Language, total_files: usize, max: usize) -> String {
+    match language {
+        Language::En => format!(
+            "{total_files} files were dropped; the limit is {max}. The first {max} files were opened and the rest were skipped."
+        ),
+        Language::Ru => format!(
+            "Перетащено файлов: {total_files}; предел — {max}. Открыты первые {max} файлов, остальные пропущены."
         ),
     }
 }
@@ -1432,6 +1493,7 @@ mod tests {
             Key::LoadingReading,
             Key::LoadingCancelling,
             Key::StatusLongLineWrapOff,
+            Key::ErrorTooLargeTitle,
         ] {
             for language in [Language::En, Language::Ru] {
                 assert!(
@@ -1691,5 +1753,75 @@ mod tests {
         );
         assert_eq!(editor_font_px(15), "15 px");
         assert_eq!(editor_font_px(9), "9 px");
+    }
+
+    #[test]
+    fn line_numbers_label_is_localized() {
+        assert_eq!(text(Language::En, Key::ItemLineNumbers), "Line Numbers");
+        assert_eq!(text(Language::Ru, Key::ItemLineNumbers), "Номера строк");
+        assert_ne!(
+            text(Language::En, Key::ItemLineNumbers),
+            text(Language::Ru, Key::ItemLineNumbers)
+        );
+    }
+
+    #[test]
+    fn recent_and_drop_labels_are_localized_in_both_languages() {
+        let pairs = [
+            (Key::RecentSection, "Recent files", "Недавние файлы"),
+            (
+                Key::RecentClear,
+                "Clear Recent Files",
+                "Очистить список недавних",
+            ),
+            (Key::RecentMissing, "not found", "не найден"),
+            (
+                Key::DropFoldersTitle,
+                "Folders were skipped",
+                "Папки пропущены",
+            ),
+            (
+                Key::DropTooManyTitle,
+                "Too many files at once",
+                "Слишком много файлов",
+            ),
+        ];
+        for (key, english, russian) in pairs {
+            assert_eq!(text(Language::En, key), english, "{key:?}");
+            assert_eq!(text(Language::Ru, key), russian, "{key:?}");
+            assert_ne!(text(Language::En, key), text(Language::Ru, key));
+            assert!(Key::ALL.contains(&key), "{key:?} missing from Key::ALL");
+        }
+        assert_eq!(
+            text(Language::En, Key::ErrorTooLargeTitle),
+            "File is too large to open"
+        );
+        assert_eq!(
+            text(Language::Ru, Key::ErrorTooLargeTitle),
+            "Файл слишком большой"
+        );
+    }
+
+    #[test]
+    fn drop_notice_messages_are_localized_and_include_counts() {
+        let en_folders = drop_folders_message(Language::En, 3);
+        assert_eq!(
+            en_folders,
+            "Folders can't be opened in rustypad (skipped: 3). Any dropped files were opened in tabs."
+        );
+        let ru_folders = drop_folders_message(Language::Ru, 3);
+        assert!(ru_folders.contains('3'));
+        assert!(ru_folders.contains("если они были"));
+        assert_ne!(ru_folders, en_folders);
+        assert_ne!(drop_folders_message(Language::En, 1), en_folders);
+
+        let en_many = drop_too_many_message(Language::En, 24, 20);
+        assert_eq!(
+            en_many,
+            "24 files were dropped; the limit is 20. The first 20 files were opened and the rest were skipped."
+        );
+        let ru_many = drop_too_many_message(Language::Ru, 24, 20);
+        assert!(ru_many.contains("24") && ru_many.contains("20"));
+        assert_ne!(ru_many, en_many);
     }
 }

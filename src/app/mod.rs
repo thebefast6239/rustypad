@@ -33,6 +33,7 @@ use crate::fonts::{self, FontListRow};
 use crate::i18n::{self, Key, Language};
 use crate::look::{self, LookColor, LookEvent, LookWatcher};
 use crate::materials::{Materials, PollOutcome, hwnd_of};
+use crate::recent::{self, RecentEntry, RecentList};
 use crate::recovery::{self, RecoveryRecord};
 use crate::settings::{AppearanceMode, Settings, ThemeSetting};
 use crate::theme::{self, Fonts, Palette, ResolvedAppearance};
@@ -213,10 +214,12 @@ impl MenuKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuAction {
     FileNew,
     FileOpen,
+    OpenRecent(PathBuf),
+    ClearRecent,
     FileSave,
     FileSaveAs,
     FileSaveWithEncoding,
@@ -234,6 +237,7 @@ enum MenuAction {
     EditFindPrevious,
     EditReplace,
     ToggleWordWrap,
+    ToggleLineNumbers,
     AppearanceFollowRustyFiles,
     AppearanceLocal(ThemeSetting),
     EditorFont,
@@ -244,14 +248,46 @@ enum MenuAction {
 
 enum MenuRow {
     Item {
-        label: &'static str,
-        shortcut: Option<&'static str>,
+        label: String,
+        shortcut: Option<String>,
         action: MenuAction,
         checkable: bool,
         checked: bool,
+        disabled: bool,
     },
     Separator,
     Section(&'static str),
+}
+
+/// Label for a recent-file menu row. Missing entries append the localized
+/// "(not found)" suffix; the name itself is shortened further so the suffix
+/// stays intact inside the File menu width.
+fn recent_menu_label(entry: &RecentEntry, missing_label: &str) -> String {
+    if !entry.missing {
+        return entry.label.clone();
+    }
+    // Space, two parentheses and the localized suffix take this many chars.
+    let suffix_chars = missing_label.chars().count() + 3;
+    let name_budget = 30usize.saturating_sub(suffix_chars).max(8);
+    format!(
+        "{} ({missing_label})",
+        recent::ellipsize_middle(&entry.label, name_budget)
+    )
+}
+
+/// Builds the File-menu row for one recent file. Missing files stay as disabled
+/// rows with the localized missing suffix; both states keep the trailing folder
+/// hint when present.
+fn recent_menu_row(entry: &RecentEntry, missing_label: &str) -> MenuRow {
+    let label = recent_menu_label(entry, missing_label);
+    MenuRow::Item {
+        label,
+        shortcut: (!entry.detail.is_empty()).then(|| entry.detail.clone()),
+        action: MenuAction::OpenRecent(entry.path.clone()),
+        checkable: false,
+        checked: false,
+        disabled: entry.missing,
+    }
 }
 
 /// One pending unsaved-changes prompt in a close sequence.
@@ -857,6 +893,16 @@ pub struct Editor {
     open_batch: Option<OpenBatch>,
     open_menu: Option<MenuKind>,
     picker_busy: bool,
+    /// Persistent recent-files list (`recent.json` beside settings).
+    recent: RecentList,
+    /// Cached File-menu recent rows. Existence is checked once when the File
+    /// menu opens and again after the list changes; `menu_rows` never touches
+    /// the filesystem per frame.
+    recent_menu: Option<Vec<RecentEntry>>,
+    /// Localized notices queued by a drop (skipped folders, excess files).
+    /// Shown one after another as modal dialogs once the open batch finishes
+    /// and no other dialog is open.
+    pending_notices: Vec<(String, String)>,
     settings: Settings,
     startup: StartupOptions,
     appearance: ResolvedAppearance,
@@ -941,6 +987,30 @@ fn error_file_label(path: &Path) -> String {
     )
 }
 
+/// Whether an open failure is a refusal because the file exceeds a size
+/// limit (raw file size or decoded text size).
+fn is_too_large_error(error: &ReadFileError) -> bool {
+    matches!(
+        error,
+        ReadFileError::TooLarge { .. } | ReadFileError::TextTooLarge { .. }
+    )
+}
+
+/// Localized dialog title for failed opens: a specific "too large" title when
+/// every failure is a size refusal, otherwise the generic open-error title.
+fn open_error_title(language: Language, errors: &[(String, ReadFileError)]) -> &'static str {
+    let all_too_large =
+        !errors.is_empty() && errors.iter().all(|(_, error)| is_too_large_error(error));
+    i18n::text(
+        language,
+        if all_too_large {
+            Key::ErrorTooLargeTitle
+        } else {
+            Key::ErrorOpenTitle
+        },
+    )
+}
+
 /// Builds the localized message for one or more failed opens. A single error
 /// keeps its full localized explanation; several errors are prefixed with the
 /// file name so each failure can be told apart. File contents never appear.
@@ -970,6 +1040,10 @@ impl Editor {
 
         let initial_editor_override = state.settings.editor_font.clone();
         let initial_editor_size = state.settings.editor_font_size;
+        let recent = match Settings::recent_path() {
+            Some(path) => RecentList::load(&path),
+            None => RecentList::default(),
+        };
         let mut this = Self {
             tabs: Vec::new(),
             active: TabId(0),
@@ -983,6 +1057,9 @@ impl Editor {
             open_batch: None,
             open_menu: None,
             picker_busy: false,
+            recent,
+            recent_menu: None,
+            pending_notices: Vec::new(),
             settings: state.settings,
             startup: state.startup,
             appearance: state.appearance,
@@ -1672,6 +1749,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.record_recent(&absolute);
         let (document, text) = Self::document_from_loaded(absolute, loaded);
         let target = if reuse_pristine {
             let id = self.active;
@@ -1922,6 +2000,7 @@ impl Editor {
                 if reuse_pristine {
                     self.clear_recovery_sync(tab_id);
                 }
+                self.record_recent(&path);
                 let (document, text) = Self::document_from_loaded(path, loaded);
                 self.apply_loaded_to_tab(tab_id, document, &text, window, cx);
                 if self.active == tab_id {
@@ -2034,6 +2113,7 @@ impl Editor {
                         if let Some(batch) = self.open_batch.as_mut() {
                             batch.opened_any = true;
                         }
+                        self.record_recent(&absolute);
                         self.activate_tab(id, window, cx);
                     }
                     continue;
@@ -2089,9 +2169,12 @@ impl Editor {
         if batch.errors.is_empty() {
             self.refocus_editor(window, cx);
             cx.notify();
+            // A drop notice queued with the files is shown once the batch has
+            // finished without errors (error dialogs go first).
+            self.flush_pending_notice(window, cx);
             return;
         }
-        let title = i18n::text(self.language, Key::ErrorOpenTitle).to_string();
+        let title = open_error_title(self.language, &batch.errors).to_string();
         let message = open_error_message(self.language, &batch.errors);
         if batch.startup && !batch.opened_any {
             self.open_dialog(Dialog::StartupOpenError { title, message }, window, cx);
@@ -3071,6 +3154,8 @@ impl Editor {
                     return;
                 };
                 find.focus_index = find_control_index(find.replace_mode, field.control());
+                let handle = state.read(cx).focus_handle(cx);
+                self.set_find_selection_focus(tab_id, Some(handle), cx);
                 cx.notify();
             }
             InputEvent::Blur => {}
@@ -3138,11 +3223,13 @@ impl Editor {
             entity.update(cx, |state, cx| state.set_value(text, window, cx));
         }
         self.open_menu = None;
+        let query_handle = query.read(cx).focus_handle(cx);
         query.update(cx, |state, cx| {
             state.focus(window, cx);
             let len = state.value().len();
             state.set_selected_range(0..len, cx);
         });
+        self.set_find_selection_focus(tab_id, Some(query_handle), cx);
         self.schedule_find_recompute(tab_id, window, cx);
         cx.notify();
     }
@@ -3168,6 +3255,7 @@ impl Editor {
             find.nav_forward = None;
             find.anchor_override = None;
         }
+        self.set_find_selection_focus(tab_id, None, cx);
         cx.notify();
         if self.active == tab_id && self.dialog.is_none() {
             self.refocus_editor(window, cx);
@@ -3586,11 +3674,29 @@ impl Editor {
         }) else {
             return;
         };
+        let handle = entity.read(cx).focus_handle(cx);
         entity.update(cx, |state, cx| state.focus(window, cx));
         if let Some(find) = self.tab_mut(tab_id).and_then(|tab| tab.find.as_mut()) {
             find.focus_index = find_control_index(replace_mode, field.control());
         }
+        self.set_find_selection_focus(tab_id, Some(handle), cx);
         cx.notify();
+    }
+
+    /// Associates the tab's editor selection with a focus handle inside the
+    /// find panel. The editor engine only paints the current match while it
+    /// has selection focus (the editor itself or an associated panel), so this
+    /// keeps the highlight visible while the query/replacement field or a
+    /// panel control is focused.
+    fn set_find_selection_focus(
+        &mut self,
+        tab_id: TabId,
+        focus: Option<gpui::FocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.tab(tab_id).map(|tab| tab.editor.clone()) {
+            editor.update(cx, |state, cx| state.set_selection_focus(focus, cx));
+        }
     }
 
     /// Gives virtual focus to a non-input panel control (mouse click or
@@ -3616,6 +3722,7 @@ impl Editor {
             find.focus_index = find_control_index(find.replace_mode, control);
         }
         window.focus(&self.find_focus, cx);
+        self.set_find_selection_focus(tab_id, Some(self.find_focus.clone()), cx);
         cx.notify();
     }
 
@@ -3669,6 +3776,7 @@ impl Editor {
             find.focus_index = next;
         }
         window.focus(&self.find_focus, cx);
+        self.set_find_selection_focus(tab_id, Some(self.find_focus.clone()), cx);
         cx.notify();
     }
 
@@ -4446,6 +4554,9 @@ impl Editor {
             // A dialog that was open while a background load finished pauses
             // the open queue; resume it once the dialog is gone.
             self.continue_open_queue_after_load(window, cx);
+            // Dismissing an open-error dialog lets any queued drop notice show
+            // next. StartupOpenError returned above, so it never shows notices.
+            self.flush_pending_notice(window, cx);
         }
     }
 
@@ -4468,6 +4579,130 @@ impl Editor {
             window,
             cx,
         );
+    }
+
+    // ------------------------------------------------------------ recent files and drop
+
+    /// Recomputes the cached File-menu recent rows, checking existence once per
+    /// entry. Called when the File menu opens and whenever the list changes.
+    fn refresh_recent_menu(&mut self) {
+        self.recent_menu = Some(recent::menu_entries(
+            &self.recent.paths,
+            recent::RECENT_MENU_LIMIT,
+            |path| path.is_file(),
+        ));
+    }
+
+    /// Adds `path` to the persistent recent-files list (merge-on-write) or to
+    /// the in-memory list when no config directory is available. Persistence
+    /// is best effort; a write failure is ignored.
+    fn record_recent(&mut self, path: &Path) {
+        match Settings::recent_path() {
+            Some(recent_path) => {
+                self.recent.add(path, &recent_path);
+            }
+            None => {
+                if let Some(updated) = recent::normalized_add(&self.recent.paths, path) {
+                    self.recent.paths = updated;
+                }
+            }
+        }
+        self.refresh_recent_menu();
+    }
+
+    /// Clears the recent list immediately (no confirmation), writes the empty
+    /// list atomically, closes the menu and returns focus to the editor. The
+    /// write is best effort: the in-memory list is cleared even if the write
+    /// fails, so `recent.json` may lag until the next successful write.
+    fn clear_recent_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match Settings::recent_path() {
+            Some(path) => {
+                let _ = self.recent.clear(&path);
+            }
+            None => self.recent.paths.clear(),
+        }
+        self.refresh_recent_menu();
+        self.open_menu = None;
+        self.refocus_editor(window, cx);
+        cx.notify();
+    }
+
+    /// Queues a localized notice dialog to show after the current open batch
+    /// and any earlier dialog have finished.
+    fn queue_notice(&mut self, title: String, message: String) {
+        self.pending_notices.push((title, message));
+    }
+
+    /// Shows the next queued notice when no modal dialog, picker, open batch,
+    /// load or close is active. A StartupOpenError dialog closes the window
+    /// without ever reaching this path.
+    fn flush_pending_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing
+            || self.dialog.is_some()
+            || self.picker_busy
+            || self.open_batch.is_some()
+            || !self.open_queue.is_empty()
+            || self.any_load_in_flight()
+        {
+            return;
+        }
+        if self.pending_notices.is_empty() {
+            return;
+        }
+        let (title, message) = self.pending_notices.remove(0);
+        self.open_dialog(Dialog::Message { title, message }, window, cx);
+    }
+
+    /// Whether a drag-and-drop can be accepted right now: no modal dialog,
+    /// native picker, active open batch, background load or window close.
+    fn can_accept_drop(&self) -> bool {
+        self.can_use_document_actions()
+            && self.open_batch.is_none()
+            && self.open_queue.is_empty()
+            && !self.any_load_in_flight()
+            && !self.closing
+    }
+
+    /// Handles files and folders dropped onto the window. Files open through
+    /// the normal open queue as tabs (never replacing unsaved documents);
+    /// folders and files beyond the per-drop limit are skipped with localized
+    /// notice dialogs. Drops are ignored while a dialog, picker or open batch
+    /// is busy. Drop-only: no hover overlay is rendered.
+    fn handle_dropped_paths(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_accept_drop() {
+            return;
+        }
+        // Documented limitations: each dropped path is stat-discriminated
+        // individually without pre-truncating very large platform drop lists,
+        // and recent-list writes happen per opened file rather than being
+        // batched across the drop.
+        let classified = workspace::classify_dropped_paths(paths, workspace::MAX_DROP_FILES);
+        // Total distinct file paths actually dropped, including the excess
+        // beyond the cap, for the "too many files" notice.
+        let total_files = classified.files.len() + classified.excess;
+        if classified.folders > 0 {
+            let title = i18n::text(self.language, Key::DropFoldersTitle).to_string();
+            let message = i18n::drop_folders_message(self.language, classified.folders);
+            self.queue_notice(title, message);
+        }
+        if classified.excess > 0 {
+            let title = i18n::text(self.language, Key::DropTooManyTitle).to_string();
+            let message =
+                i18n::drop_too_many_message(self.language, total_files, workspace::MAX_DROP_FILES);
+            self.queue_notice(title, message);
+        }
+        if classified.files.is_empty() {
+            // Only folders (or empty paths) were dropped: show the notice
+            // immediately without creating any tab.
+            self.flush_pending_notice(window, cx);
+        } else {
+            self.open_paths(&classified.files, false, window, cx);
+        }
     }
 
     // ------------------------------------------------------------ file pickers
@@ -4708,8 +4943,12 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (current_encoding, line_ending) = match self.tab(tab_id) {
-            Some(tab) => (tab.document.encoding, tab.document.line_ending),
+        let (current_encoding, line_ending, previous_path) = match self.tab(tab_id) {
+            Some(tab) => (
+                tab.document.encoding,
+                tab.document.line_ending,
+                tab.document.path.clone(),
+            ),
             None => return,
         };
         let encoding = request.encoding_override.unwrap_or(current_encoding);
@@ -4727,6 +4966,13 @@ impl Editor {
         let wrap_forced_off = has_very_long_line(&text);
         match write_text_file(&path, &text, line_ending, encoding, expectation) {
             Ok(fingerprint) => {
+                // Record a newly chosen Save As destination (or the first save
+                // of an untitled document) in the recent list. A plain Save to
+                // the same path does not touch recent.json.
+                let path_changed = previous_path
+                    .as_deref()
+                    .is_none_or(|previous| !same_file_path(previous, &path));
+                let recent_target = path_changed.then(|| path.clone());
                 // The new encoding is recorded only after the bytes reached
                 // disk; a failed conversion keeps the previous encoding.
                 if let Some(tab) = self.tab_mut(tab_id) {
@@ -4740,6 +4986,9 @@ impl Editor {
                 self.dialog = None;
                 self.open_menu = None;
                 self.clear_recovery_sync(tab_id);
+                if let Some(recent_target) = recent_target {
+                    self.record_recent(&recent_target);
+                }
                 if self.active == tab_id {
                     self.sync_window_title(window);
                 }
@@ -4951,7 +5200,12 @@ impl Editor {
                 self.begin_encoding_chooser(tab_id, EncodingMode::Reopen, window, cx);
             }
             Err(error) => {
-                let title = i18n::text(self.language, Key::ErrorReloadTitle).to_string();
+                let title_key = if is_too_large_error(&error) {
+                    Key::ErrorTooLargeTitle
+                } else {
+                    Key::ErrorReloadTitle
+                };
+                let title = i18n::text(self.language, title_key).to_string();
                 let message = i18n::read_error_message(self.language, &error);
                 self.show_error(&title, message, window, cx);
             }
@@ -5207,7 +5461,12 @@ impl Editor {
                 cx.notify();
             }
             Err(error) => {
-                let title = i18n::text(self.language, Key::ErrorOpenTitle).to_string();
+                let title = if is_too_large_error(&error) {
+                    i18n::text(self.language, Key::ErrorTooLargeTitle)
+                } else {
+                    i18n::text(self.language, Key::ErrorOpenTitle)
+                }
+                .to_string();
                 let message = i18n::read_error_message(self.language, &error);
                 self.show_error(&title, message, window, cx);
             }
@@ -5667,6 +5926,11 @@ impl Editor {
             return;
         }
         self.open_menu = Some(kind);
+        if kind == MenuKind::File {
+            // Existence of recent files is checked once when the File menu
+            // opens, never per rendered frame.
+            self.refresh_recent_menu();
+        }
         // Move keyboard focus away from the text so typing cannot edit the
         // document behind an open menu.
         window.focus(&self.root_focus, cx);
@@ -5779,6 +6043,12 @@ impl Editor {
         match action {
             MenuAction::FileNew => self.new_document(window, cx),
             MenuAction::FileOpen => self.begin_open_dialog(window, cx),
+            MenuAction::OpenRecent(path) => {
+                // The file may have disappeared since the menu was built;
+                // the normal open pipeline shows a localized error dialog.
+                self.open_paths(&[path], false, window, cx);
+            }
+            MenuAction::ClearRecent => self.clear_recent_files(window, cx),
             MenuAction::FileSave => self.request_save(None, window, cx),
             MenuAction::FileSaveAs => {
                 let active = self.active;
@@ -5823,6 +6093,7 @@ impl Editor {
             MenuAction::EditFindPrevious => self.find_next_or_open(false, window, cx),
             MenuAction::EditReplace => self.open_find_panel(true, window, cx),
             MenuAction::ToggleWordWrap => self.toggle_word_wrap(window, cx),
+            MenuAction::ToggleLineNumbers => self.toggle_line_numbers(window, cx),
             MenuAction::AppearanceFollowRustyFiles => {
                 self.set_appearance_option(AppearanceMode::FollowRustyFiles, None, window, cx)
             }
@@ -5902,60 +6173,88 @@ impl Editor {
         self.refocus_editor(window, cx);
     }
 
+    /// Turns line numbers on or off for every tab. The gutter is drawn beside
+    /// each tab's editor from its layout each frame, so only the persisted
+    /// global setting changes; editor entities, text, cursor and undo history
+    /// stay untouched.
+    fn toggle_line_numbers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.line_numbers = !self.settings.line_numbers;
+        self.settings.save();
+        self.refocus_editor(window, cx);
+    }
+
     fn menu_rows(&self, kind: MenuKind) -> Vec<MenuRow> {
         let l = self.language;
-        let item = |label, shortcut, action| MenuRow::Item {
-            label,
-            shortcut,
+        let item = |label: &str, shortcut: Option<&str>, action: MenuAction| MenuRow::Item {
+            label: label.to_string(),
+            shortcut: shortcut.map(str::to_string),
             action,
             checkable: false,
             checked: false,
+            disabled: false,
         };
         match kind {
-            MenuKind::File => vec![
-                item(
-                    i18n::text(l, Key::ItemNew),
-                    Some("Ctrl+N"),
-                    MenuAction::FileNew,
-                ),
-                item(
-                    i18n::text(l, Key::ItemOpen),
-                    Some("Ctrl+O"),
-                    MenuAction::FileOpen,
-                ),
-                MenuRow::Separator,
-                item(
+            MenuKind::File => {
+                let mut rows = vec![
+                    item(
+                        i18n::text(l, Key::ItemNew),
+                        Some("Ctrl+N"),
+                        MenuAction::FileNew,
+                    ),
+                    item(
+                        i18n::text(l, Key::ItemOpen),
+                        Some("Ctrl+O"),
+                        MenuAction::FileOpen,
+                    ),
+                ];
+                let recent_entries = self.recent_menu.as_deref().unwrap_or(&[]);
+                if !recent_entries.is_empty() {
+                    rows.push(MenuRow::Separator);
+                    rows.push(MenuRow::Section(i18n::text(l, Key::RecentSection)));
+                    let missing_suffix = i18n::text(l, Key::RecentMissing);
+                    for entry in recent_entries {
+                        rows.push(recent_menu_row(entry, missing_suffix));
+                    }
+                    rows.push(item(
+                        i18n::text(l, Key::RecentClear),
+                        None,
+                        MenuAction::ClearRecent,
+                    ));
+                }
+                rows.push(MenuRow::Separator);
+                rows.push(item(
                     i18n::text(l, Key::ItemSave),
                     Some("Ctrl+S"),
                     MenuAction::FileSave,
-                ),
-                item(
+                ));
+                rows.push(item(
                     i18n::text(l, Key::ItemSaveAs),
                     Some("Ctrl+Shift+S"),
                     MenuAction::FileSaveAs,
-                ),
-                item(
+                ));
+                rows.push(item(
                     i18n::text(l, Key::ItemSaveWithEncoding),
                     None,
                     MenuAction::FileSaveWithEncoding,
-                ),
-                item(
+                ));
+                rows.push(item(
                     i18n::text(l, Key::ItemSaveAsUtf8),
                     None,
                     MenuAction::FileSaveAsUtf8,
-                ),
-                item(
+                ));
+                rows.push(item(
                     i18n::text(l, Key::ItemReopenWithEncoding),
                     None,
                     MenuAction::FileReopenWithEncoding,
-                ),
-                MenuRow::Separator,
-                item(
+                ));
+                rows.push(MenuRow::Separator);
+                rows.push(item(
                     i18n::text(l, Key::ItemExit),
                     Some("Alt+F4"),
                     MenuAction::FileExit,
-                ),
-            ],
+                ));
+                rows
+            }
             MenuKind::Edit => vec![
                 item(
                     i18n::text(l, Key::ItemUndo),
@@ -6011,31 +6310,44 @@ impl Editor {
                     MenuAction::EditReplace,
                 ),
             ],
-            MenuKind::View => vec![MenuRow::Item {
-                label: i18n::text(l, Key::ItemWordWrap),
-                shortcut: None,
-                action: MenuAction::ToggleWordWrap,
-                checkable: true,
-                checked: self.settings.word_wrap,
-            }],
+            MenuKind::View => vec![
+                MenuRow::Item {
+                    label: i18n::text(l, Key::ItemWordWrap).to_string(),
+                    shortcut: None,
+                    action: MenuAction::ToggleWordWrap,
+                    checkable: true,
+                    checked: self.settings.word_wrap,
+                    disabled: false,
+                },
+                MenuRow::Item {
+                    label: i18n::text(l, Key::ItemLineNumbers).to_string(),
+                    shortcut: None,
+                    action: MenuAction::ToggleLineNumbers,
+                    checkable: true,
+                    checked: self.settings.line_numbers,
+                    disabled: false,
+                },
+            ],
             MenuKind::Settings => {
                 let follow = self.settings.appearance == AppearanceMode::FollowRustyFiles;
                 let local = self.settings.appearance == AppearanceMode::Local;
-                let theme_item = |label, theme: ThemeSetting| MenuRow::Item {
-                    label,
+                let theme_item = |label: &str, theme: ThemeSetting| MenuRow::Item {
+                    label: label.to_string(),
                     shortcut: None,
                     action: MenuAction::AppearanceLocal(theme),
                     checkable: true,
                     checked: local && self.settings.theme == theme,
+                    disabled: false,
                 };
                 vec![
                     MenuRow::Section(i18n::text(l, Key::SettingsAppearance)),
                     MenuRow::Item {
-                        label: i18n::text(l, Key::SettingsFollow),
+                        label: i18n::text(l, Key::SettingsFollow).to_string(),
                         shortcut: None,
                         action: MenuAction::AppearanceFollowRustyFiles,
                         checkable: true,
                         checked: follow,
+                        disabled: false,
                     },
                     MenuRow::Separator,
                     MenuRow::Section(i18n::text(l, Key::SettingsLocalTheme)),
@@ -6453,5 +6765,158 @@ mod tests {
         // Nothing enabled or empty order leaves current unchanged.
         assert_eq!(next_enabled_control(&order, 2, true, |_| false), 2);
         assert_eq!(next_enabled_control(&[], 4, true, |_| true), 4);
+    }
+
+    #[test]
+    fn recent_menu_rows_mark_missing_entries_disabled_with_suffix_and_folder() {
+        let existing = RecentEntry {
+            path: PathBuf::from(r"C:\Docs\notes.txt"),
+            label: "notes.txt".to_string(),
+            detail: r"C:\Docs".to_string(),
+            missing: false,
+        };
+        match recent_menu_row(&existing, "not found") {
+            MenuRow::Item {
+                label,
+                shortcut,
+                action,
+                checkable,
+                checked,
+                disabled,
+            } => {
+                assert_eq!(label, "notes.txt");
+                assert_eq!(shortcut.as_deref(), Some(r"C:\Docs"));
+                assert_eq!(
+                    action,
+                    MenuAction::OpenRecent(PathBuf::from(r"C:\Docs\notes.txt"))
+                );
+                assert!(!disabled);
+                assert!(!checkable);
+                assert!(!checked);
+            }
+            _ => panic!("recent entries must be item rows"),
+        }
+
+        let missing = RecentEntry {
+            path: PathBuf::from(r"C:\Docs\gone.txt"),
+            label: "gone.txt".to_string(),
+            detail: r"C:\Docs".to_string(),
+            missing: true,
+        };
+        for (suffix, expected_label) in [
+            ("not found", "gone.txt (not found)"),
+            ("не найден", "gone.txt (не найден)"),
+        ] {
+            match recent_menu_row(&missing, suffix) {
+                MenuRow::Item {
+                    label,
+                    shortcut,
+                    action,
+                    disabled,
+                    ..
+                } => {
+                    assert_eq!(label, expected_label);
+                    assert_eq!(shortcut.as_deref(), Some(r"C:\Docs"));
+                    assert_eq!(
+                        action,
+                        MenuAction::OpenRecent(PathBuf::from(r"C:\Docs\gone.txt"))
+                    );
+                    assert!(disabled, "missing rows are disabled");
+                }
+                _ => panic!("recent entries must be item rows"),
+            }
+        }
+
+        // An empty folder detail omits the trailing hint.
+        let no_folder = RecentEntry {
+            path: PathBuf::from("notes.txt"),
+            label: "notes.txt".to_string(),
+            detail: String::new(),
+            missing: false,
+        };
+        match recent_menu_row(&no_folder, "not found") {
+            MenuRow::Item { shortcut, .. } => assert_eq!(shortcut, None),
+            _ => panic!("recent entries must be item rows"),
+        }
+    }
+
+    #[test]
+    fn long_missing_recent_labels_keep_the_full_suffix_within_the_row_budget() {
+        let long_missing = RecentEntry {
+            path: PathBuf::from(r"C:\Docs\gone-long-document-name-for-check.txt"),
+            label: "gone-long-doc…name-for-check.txt".to_string(),
+            detail: r"C:\Docs".to_string(),
+            missing: true,
+        };
+        for suffix in ["not found", "не найден"] {
+            let label = recent_menu_label(&long_missing, suffix);
+            assert!(
+                label.chars().count() <= 30,
+                "label {label:?} must fit the row budget"
+            );
+            assert!(
+                label.ends_with(&format!("({suffix})")),
+                "suffix must stay intact in {label:?}"
+            );
+            assert!(
+                label.contains('…'),
+                "long name keeps its ellipsis: {label:?}"
+            );
+        }
+        let present = RecentEntry {
+            missing: false,
+            ..long_missing
+        };
+        assert_eq!(
+            recent_menu_label(&present, "not found"),
+            "gone-long-doc…name-for-check.txt"
+        );
+    }
+
+    #[test]
+    fn too_large_open_errors_select_the_too_large_title() {
+        let too_large = ReadFileError::TooLarge {
+            path: PathBuf::from("big.bin"),
+            size: MAX_FILE_SIZE + 1,
+        };
+        let text_too_large = ReadFileError::TextTooLarge {
+            path: PathBuf::from("big.txt"),
+            text_bytes: 1,
+            limit: 1,
+        };
+        let not_found = ReadFileError::NotFound(PathBuf::from("missing.txt"));
+        assert!(is_too_large_error(&too_large));
+        assert!(is_too_large_error(&text_too_large));
+        assert!(!is_too_large_error(&not_found));
+
+        for language in [Language::En, Language::Ru] {
+            let too_large_title = i18n::text(language, Key::ErrorTooLargeTitle);
+            let open_title = i18n::text(language, Key::ErrorOpenTitle);
+            assert_eq!(
+                open_error_title(language, &[("big.bin".to_string(), too_large.clone())]),
+                too_large_title
+            );
+            assert_eq!(
+                open_error_title(
+                    language,
+                    &[
+                        ("big.bin".to_string(), too_large.clone()),
+                        ("big.txt".to_string(), text_too_large.clone()),
+                    ]
+                ),
+                too_large_title
+            );
+            assert_eq!(
+                open_error_title(
+                    language,
+                    &[
+                        ("big.bin".to_string(), too_large.clone()),
+                        ("missing.txt".to_string(), not_found.clone()),
+                    ]
+                ),
+                open_title
+            );
+            assert_eq!(open_error_title(language, &[]), open_title);
+        }
     }
 }

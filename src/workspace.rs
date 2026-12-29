@@ -1,10 +1,62 @@
-//! Pure multi-tab workspace policy (no GPUI and no file I/O).
+//! Multi-tab workspace policy and dropped-path classification (no GPUI).
 //!
 //! Indices used here are positions in the tab strip snapshot taken by the
 //! caller. The application maps them to stable tab identifiers or snapshots of
-//! the tabs it is operating on.
+//! the tabs it is operating on. Dropped-path classification inspects path
+//! metadata only to skip folders; it never reads or writes file contents.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+/// Maximum number of dropped files opened from one drop. Folders are skipped
+/// separately and do not consume the file quota; duplicates are ignored before
+/// the cap is applied.
+pub const MAX_DROP_FILES: usize = 20;
+
+/// Result of classifying the paths of a drag-and-drop onto the window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DropClassification {
+    /// Files to open (including missing paths, whose open reports a localized
+    /// error), in drop order, capped to the caller's file limit.
+    pub files: Vec<PathBuf>,
+    /// Number of folders (directory paths) skipped.
+    pub folders: usize,
+    /// Number of dropped files beyond the file cap that were not opened.
+    pub excess: usize,
+}
+
+/// Splits dropped paths into files to open, skipped folders and excess files.
+///
+/// Empty paths are ignored, duplicates are removed by exact path equality
+/// (preserving first occurrence order), directories are counted in `folders`
+/// and skipped, and non-directories — including missing paths — are accepted
+/// as files until `max_files` is reached; files beyond the cap are counted in
+/// `excess`. Folders never consume the file quota.
+pub fn classify_dropped_paths(paths: &[PathBuf], max_files: usize) -> DropClassification {
+    let mut result = DropClassification::default();
+    // Exact path equality dedupe in O(1) average per dropped path. `Path`'s
+    // Eq/Hash ignore trailing separators and repeated separators, which keeps
+    // behavior identical to a linear exact-duplicate scan.
+    let mut seen: HashSet<PathBuf> = HashSet::with_capacity(paths.len());
+    for path in paths {
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        if path.is_dir() {
+            result.folders += 1;
+            continue;
+        }
+        if result.files.len() >= max_files {
+            result.excess += 1;
+            continue;
+        }
+        result.files.push(path.clone());
+    }
+    result
+}
 
 /// Position of a tab in the document tab strip.
 pub type TabIndex = usize;
@@ -469,5 +521,153 @@ mod tests {
         assert_eq!(scroll_start_to_show(1, &widths, 200.0, 0), 1);
         assert_eq!(scroll_start_to_show(0, &[], 200.0, 0), 0);
         assert_eq!(scroll_start_to_show(5, &widths, 200.0, 0), 1);
+    }
+
+    mod drop_tests {
+        use super::super::*;
+        use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        struct TempDir(PathBuf);
+
+        impl TempDir {
+            fn new(label: &str) -> Self {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "rustypad-workspace-drop-test-{}-{label}-{id}",
+                    std::process::id()
+                ));
+                let _ = fs::remove_dir_all(&path);
+                fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+        }
+
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[test]
+        fn drop_classification_separates_files_folders_missing_and_empty() {
+            let dir = TempDir::new("separate");
+            let folder = dir.0.join("folder");
+            fs::create_dir_all(&folder).unwrap();
+            let file = dir.0.join("notes.txt");
+            fs::write(&file, "text").unwrap();
+            let missing = dir.0.join("missing.txt");
+            let classification = classify_dropped_paths(
+                &[
+                    PathBuf::new(),
+                    file.clone(),
+                    folder.clone(),
+                    missing.clone(),
+                    PathBuf::new(),
+                ],
+                MAX_DROP_FILES,
+            );
+            assert_eq!(classification.files, vec![file, missing]);
+            assert_eq!(classification.folders, 1);
+            assert_eq!(classification.excess, 0);
+        }
+
+        #[test]
+        fn drop_classification_dedupes_paths_preserving_order() {
+            let dir = TempDir::new("dedupe");
+            let folder = dir.0.join("folder");
+            fs::create_dir_all(&folder).unwrap();
+            let first = dir.0.join("first.txt");
+            let second = dir.0.join("second.txt");
+            fs::write(&first, "a").unwrap();
+            fs::write(&second, "b").unwrap();
+            let classification = classify_dropped_paths(
+                &[
+                    first.clone(),
+                    folder.clone(),
+                    second.clone(),
+                    first.clone(),
+                    folder.clone(),
+                    second.clone(),
+                ],
+                MAX_DROP_FILES,
+            );
+            assert_eq!(classification.files, vec![first, second]);
+            assert_eq!(classification.folders, 1);
+            assert_eq!(classification.excess, 0);
+        }
+
+        #[test]
+        fn drop_classification_caps_files_and_counts_excess_without_folders_using_quota() {
+            let dir = TempDir::new("limit");
+            let folder = dir.0.join("folder");
+            fs::create_dir_all(&folder).unwrap();
+            let mut paths = vec![folder.clone()];
+            for index in 0..(MAX_DROP_FILES + 3) {
+                paths.push(dir.0.join(format!("file-{index}.txt")));
+            }
+            let classification = classify_dropped_paths(&paths, MAX_DROP_FILES);
+            assert_eq!(classification.folders, 1);
+            assert_eq!(classification.files.len(), MAX_DROP_FILES);
+            assert_eq!(classification.excess, 3);
+            assert_eq!(classification.files[0], paths[1]);
+            assert_eq!(
+                classification.files[MAX_DROP_FILES - 1],
+                paths[MAX_DROP_FILES]
+            );
+            // Duplicate files beyond the cap are deduped before counting excess.
+            let mut with_dupes = paths.clone();
+            with_dupes.push(paths[1].clone());
+            let deduped = classify_dropped_paths(&with_dupes, MAX_DROP_FILES);
+            assert_eq!(deduped.excess, 3);
+            assert_eq!(deduped.files.len(), MAX_DROP_FILES);
+        }
+
+        #[test]
+        fn drop_classification_honors_custom_and_zero_limits() {
+            let dir = TempDir::new("custom-limit");
+            let files: Vec<PathBuf> = (0..4)
+                .map(|index| dir.0.join(format!("note-{index}.txt")))
+                .collect();
+            let limited = classify_dropped_paths(&files, 2);
+            assert_eq!(limited.files, vec![files[0].clone(), files[1].clone()]);
+            assert_eq!(limited.excess, 2);
+            let none = classify_dropped_paths(&files, 0);
+            assert!(none.files.is_empty());
+            assert_eq!(none.excess, 4);
+        }
+
+        #[test]
+        fn drop_classification_keeps_unicode_and_space_names_intact() {
+            let dir = TempDir::new("unicode");
+            let folder = dir.0.join("папка с пробелами");
+            fs::create_dir_all(&folder).unwrap();
+            let cyrillic = dir.0.join("заметка с пробелами.txt");
+            let emoji = dir.0.join("notes 📝.txt");
+            fs::write(&cyrillic, "x").unwrap();
+            fs::write(&emoji, "y").unwrap();
+            let classification = classify_dropped_paths(
+                &[cyrillic.clone(), folder.clone(), emoji.clone()],
+                MAX_DROP_FILES,
+            );
+            assert_eq!(classification.files, vec![cyrillic, emoji]);
+            assert_eq!(classification.folders, 1);
+            assert_eq!(classification.excess, 0);
+        }
+
+        #[test]
+        fn drop_classification_treats_trailing_separator_folder_as_folder() {
+            let dir = TempDir::new("trailing");
+            let folder = dir.0.join("dir");
+            fs::create_dir_all(&folder).unwrap();
+            let with_separator =
+                PathBuf::from(format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR));
+            let classification = classify_dropped_paths(&[with_separator], MAX_DROP_FILES);
+            assert!(classification.files.is_empty());
+            assert_eq!(classification.folders, 1);
+            assert_eq!(classification.excess, 0);
+        }
     }
 }

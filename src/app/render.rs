@@ -4,15 +4,17 @@
 use std::sync::atomic::Ordering;
 
 use gpui::{
-    AnyElement, BoxShadow, ClickEvent, Context, Focusable as _, FontWeight, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, Stateful, Styled, Window,
-    WindowControlArea, div, font, prelude::*, px, relative, rgb, svg,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Entity, Focusable as _, FontWeight,
+    Hsla, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, Stateful, Styled,
+    TextAlign, TextRun, Window, WindowControlArea, canvas, div, font, point, prelude::*, px,
+    relative, rgb, svg,
 };
-use gpui_component::input::{Input, Textarea};
+use gpui_component::input::{Input, RopeExt as _, Textarea, TextareaState};
 
 use crate::encodings;
 use crate::file_io::ConflictKind;
 use crate::fonts::{self, FontListRow};
+use crate::gutter;
 use crate::i18n::{self, Key};
 use crate::theme::Palette;
 use crate::workspace;
@@ -885,7 +887,7 @@ impl Editor {
         panel.child(cancel).into_any_element()
     }
 
-    fn render_editor(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_editor(&self, window: &Window, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let s = p.scale;
         let mut host = div()
             .id("editor-host")
@@ -901,17 +903,73 @@ impl Editor {
             } else {
                 let editor_px =
                     fonts::editor_px(self.settings.editor_font_size, self.appearance.text_percent);
-                host = host.child(
-                    Textarea::new(&tab.editor)
-                        .appearance(false)
-                        .bordered(false)
-                        .size_full()
-                        .font_family(self.fonts.editor.clone())
-                        .text_size(px(editor_px))
-                        .line_height(relative(1.55))
-                        .px(px(8.0 * s))
-                        .py(px(6.0 * s)),
-                );
+                let textarea = Textarea::new(&tab.editor)
+                    .appearance(false)
+                    .bordered(false)
+                    .font_family(self.fonts.editor.clone())
+                    .text_size(px(editor_px))
+                    .line_height(relative(1.55))
+                    .px(px(8.0 * s))
+                    .py(px(6.0 * s));
+                if self.settings.line_numbers {
+                    // The number column is sized from the logical line count:
+                    // 10×s inset + digits × advance("0") + 8×s gap, min 36×s.
+                    // Its background is the host's single content background,
+                    // and the 1 px divider marks the text boundary.
+                    let line_count = tab.editor.read(cx).text().lines_len();
+                    let digits = gutter::digit_count(line_count);
+                    let digit_advance = measure_text(
+                        window,
+                        "0",
+                        &self.fonts.editor,
+                        px(editor_px),
+                        FontWeight::NORMAL,
+                    );
+                    let gutter_width = gutter::gutter_width(s, digits, digit_advance);
+                    let painter = GutterPainter {
+                        editor: tab.editor.clone(),
+                        family: self.fonts.editor.clone(),
+                        font_size: px(editor_px),
+                        scale: s,
+                        normal_color: p.text_tertiary,
+                        active_color: p.text_secondary,
+                    };
+                    host = host
+                        .flex()
+                        .flex_row()
+                        .items_stretch()
+                        .child(
+                            div()
+                                .id("line-numbers-gutter")
+                                .relative()
+                                .flex()
+                                .flex_shrink_0()
+                                .h_full()
+                                .w(px(gutter_width))
+                                .overflow_hidden()
+                                .child(
+                                    canvas(
+                                        |_bounds, _window, _cx| {},
+                                        move |bounds, (), window, cx| {
+                                            painter.paint(bounds, window, cx)
+                                        },
+                                    )
+                                    .size_full(),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .w(px(1.0))
+                                        .bg(p.divider),
+                                ),
+                        )
+                        .child(textarea.flex_1().min_w_0().h_full());
+                } else {
+                    host = host.child(textarea.size_full());
+                }
             }
         }
         host.into_any_element()
@@ -1190,6 +1248,7 @@ impl Editor {
         kind: MenuKind,
         p: Palette,
         layout: &TitleLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = p.scale;
@@ -1205,12 +1264,24 @@ impl Editor {
                 cx.listener(|this, _, window, cx| this.dismiss_menu(window, cx)),
             );
 
+        // The File menu is wider to fit recent-file names and their trailing
+        // folder hints; the other menus keep the standard width.
+        let menu_width = if kind == MenuKind::File { 320.0 } else { 260.0 };
+        // Keep the popup inside the window: a File menu with five recent rows
+        // can be taller than a 760×500 window at 125%. The popup scrolls
+        // vertically instead of extending off-screen, while its rows keep
+        // their natural height (`flex_shrink_0` below).
+        let popup_top = (TOPBAR_HEIGHT - 2.0) * s;
+        let viewport_height = f32::from(window.viewport_size().height);
+        let max_height = (viewport_height - popup_top - 8.0 * s).max(120.0 * s);
         let mut popup = div()
             .id("menu-popup")
             .absolute()
-            .top(px((TOPBAR_HEIGHT - 2.0) * s))
+            .top(px(popup_top))
             .left(px(layout.menu_lefts[kind.index()]))
-            .w(px(260.0 * s))
+            .w(px(menu_width * s))
+            .max_h(px(max_height))
+            .overflow_y_scroll()
             .occlude()
             .bg(p.card_bg())
             .border_1()
@@ -1235,6 +1306,7 @@ impl Editor {
                     popup = popup.child(
                         div()
                             .id(("menu-separator", index))
+                            .flex_shrink_0()
                             .mx(px(8.0 * s))
                             .my(px(4.0 * s))
                             .h(px(1.0))
@@ -1245,6 +1317,7 @@ impl Editor {
                     popup = popup.child(
                         div()
                             .id(("menu-section", index))
+                            .flex_shrink_0()
                             .px(px(12.0 * s))
                             .pt(px(6.0 * s))
                             .pb(px(3.0 * s))
@@ -1260,22 +1333,31 @@ impl Editor {
                     action,
                     checkable,
                     checked,
+                    disabled,
                 } => {
                     let mut item = div()
                         .id(("menu-item", index))
+                        .flex_shrink_0()
                         .h(px(30.0 * s))
                         .mx(px(4.0 * s))
                         .px(px(8.0 * s))
                         .rounded(px(5.0 * s))
                         .flex()
                         .items_center()
-                        .gap(px(6.0 * s))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(p.hover))
-                        .active(move |style| style.bg(p.pressed))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.activate_menu(action, window, cx);
-                        }));
+                        .gap(px(6.0 * s));
+                    if disabled {
+                        // Missing recent entries (and any future disabled row):
+                        // tertiary text, no hover, pressed or click handlers.
+                        item = item.text_color(p.text_tertiary);
+                    } else {
+                        item = item
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(p.hover))
+                            .active(move |style| style.bg(p.pressed))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.activate_menu(action.clone(), window, cx);
+                            }));
+                    }
                     if checkable {
                         item = item.child(div().w(px(16.0 * s)).flex().justify_center().when(
                             checked,
@@ -1289,11 +1371,27 @@ impl Editor {
                             },
                         ));
                     }
-                    item = item.child(div().flex_1().whitespace_nowrap().child(label));
+                    item = item.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(label),
+                    );
                     if let Some(shortcut) = shortcut {
+                        // Trailing text carries both keyboard shortcuts and
+                        // recent-file folder hints. It never grows past 96×s
+                        // so a long folder hint cannot squeeze the file name;
+                        // any excess is end-ellipsized.
                         item = item.child(
                             div()
                                 .flex_shrink_0()
+                                .max_w(px(96.0 * s))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_size(px(11.5 * s))
                                 .text_color(p.text_tertiary)
                                 .child(shortcut),
@@ -2505,6 +2603,107 @@ fn font_step_button(
     button.into_any_element()
 }
 
+/// Paints the visible line numbers from the active editor's current layout.
+///
+/// Numbers are drawn beside `TextareaState` from its public layout data rather
+/// than by switching to the engine's code-editor mode, which cannot disable
+/// its code-editor editing behavior (Enter auto-indent, visual-line Home/End;
+/// see the M5.1 architecture note). The canvas paints after the editor's
+/// prepaint has refreshed the state for this frame, so numbers follow scroll,
+/// soft wrap, scaling and active-line changes without a frame of lag.
+struct GutterPainter {
+    editor: Entity<TextareaState>,
+    family: SharedString,
+    font_size: Pixels,
+    scale: f32,
+    normal_color: Hsla,
+    active_color: Hsla,
+}
+
+impl GutterPainter {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some((labels, line_height, line_height_f64, origin_y, scroll_y)) = ({
+            let state = self.editor.read(cx);
+            let Some(line_height) = state.line_height() else {
+                return;
+            };
+            let Some(text_bounds) = state.text_bounds() else {
+                return;
+            };
+            let line_height_f64 = f64::from(f32::from(line_height));
+            let scroll_y = state.scroll_y_f64();
+            let display_map = state.display_map();
+            let visible_rows = gutter::visible_row_span(
+                scroll_y,
+                line_height_f64,
+                f64::from(f32::from(text_bounds.size.height)),
+                display_map.display_row_count(),
+                1,
+            );
+            if visible_rows.is_empty() {
+                return;
+            }
+            let cursor_line = state.text().offset_to_point(state.cursor()).row;
+            let labels = gutter::row_labels(
+                visible_rows,
+                |row| display_map.display_row_to_buffer_line(row),
+                |line| {
+                    display_map
+                        .buffer_line_to_display_row_range(line)
+                        .map(|range| range.start)
+                },
+                cursor_line,
+            );
+            Some((
+                labels,
+                line_height,
+                line_height_f64,
+                text_bounds.origin.y,
+                scroll_y,
+            ))
+        }) else {
+            return;
+        };
+        let gutter_width = f32::from(bounds.size.width);
+        for label in labels {
+            let active = label.active;
+            let text: SharedString = label.line_number.to_string().into();
+            let mut text_font = font(self.family.as_ref());
+            text_font.weight = if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            };
+            let run = TextRun {
+                len: text.len(),
+                font: text_font,
+                color: if active {
+                    self.active_color
+                } else {
+                    self.normal_color
+                },
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window
+                .text_system()
+                .shape_line(text, self.font_size, &[run], None);
+            let x = bounds.origin.x
+                + px(gutter::label_offset_x(
+                    gutter_width,
+                    self.scale,
+                    f32::from(shaped.width),
+                ));
+            let y = origin_y + px((label.display_row as f64 * line_height_f64 + scroll_y) as f32);
+            if y + line_height <= bounds.origin.y || y >= bounds.origin.y + bounds.size.height {
+                continue;
+            }
+            let _ = shaped.paint(point(x, y), line_height, TextAlign::Left, None, window, cx);
+        }
+    }
+}
+
 struct TitleLayout {
     brand_width: f32,
     menu_widths: [f32; 4],
@@ -2551,6 +2750,15 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_find_toggle_up))
             .on_action(cx.listener(Self::on_find_toggle_down))
             .on_action(cx.listener(Self::on_dismiss_menu))
+            // Drop-only file drop target (no hover overlay: GPUI's Windows OLE
+            // hover/exit events are not live-verified). Dropped paths are
+            // classified in `handle_dropped_paths`; folders are skipped with a
+            // notice and files open through the normal tab queue.
+            .on_drop::<gpui::ExternalPaths>(cx.listener(
+                |this, paths: &gpui::ExternalPaths, window, cx| {
+                    this.handle_dropped_paths(paths.paths(), window, cx);
+                },
+            ))
             .child(self.render_titlebar(window, p, &layout, cx))
             .child(self.render_tab_strip(window, p, cx));
         let find_panel_open =
@@ -2560,11 +2768,11 @@ impl Render for Editor {
             root = root.child(self.render_find_panel(window, p, cx));
         }
         let root = root
-            .child(self.render_editor(p, cx))
+            .child(self.render_editor(window, p, cx))
             .child(self.render_statusbar(p, cx));
 
         let root = if let Some(kind) = self.open_menu {
-            root.child(self.render_menu_overlay(kind, p, &layout, cx))
+            root.child(self.render_menu_overlay(kind, p, &layout, window, cx))
         } else {
             root
         };

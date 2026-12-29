@@ -9,12 +9,14 @@
 //! - [`document`] keeps document metadata and cursor helpers.
 //! - [`find`] implements literal Unicode-aware find and replace planning.
 //! - [`fonts`] resolves editor font families and sizes and the font picker rows.
+//! - [`gutter`] computes the pure layout math for the line-number gutter.
 //! - [`encodings`] detects, decodes and encodes UTF-8, UTF-16 and legacy Windows code pages.
 //! - [`settings`] persists the few user preferences outside the add-on folder.
 //! - [`look`] parses, resolves and watches RustyFiles' `look.json`.
 //! - [`theme`] resolves appearance priority and maps palettes into GPUI.
 //! - [`materials`] applies real Windows materials and HyperGlass (`rf-glass`).
 //! - [`i18n`] holds every user-visible string (English and Russian).
+//! - [`recent`] keeps the recent-files list outside the add-on folder and builds menu rows.
 //! - [`recovery`] keeps local snapshots of unsaved text against forced exits.
 //! - [`assets`] embeds the application icon and interface icons.
 //! - [`workspace`] holds pure multi-tab open, close and navigation policy.
@@ -31,9 +33,11 @@ pub mod file_dialog;
 pub mod file_io;
 pub mod find;
 pub mod fonts;
+pub mod gutter;
 pub mod i18n;
 pub mod look;
 pub mod materials;
+pub mod recent;
 pub mod recovery;
 pub mod settings;
 pub mod theme;

@@ -10,7 +10,8 @@
 //! versioned add-on folder so updates and removals never touch them. An earlier
 //! 0.1.0 build stored the file in `%APPDATA%\RustyPad\settings.json`; it is
 //! read once as a fallback and left untouched. `RUSTYPAD_CONFIG_DIR` redirects
-//! settings (and recovery snapshots) to an isolated folder for tests.
+//! settings (and the recent-files list and recovery snapshots) to an isolated
+//! folder for tests.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -201,6 +202,24 @@ impl Settings {
         }
     }
 
+    /// Path of the recent-files list (`recent.json`). It sits beside
+    /// `settings.json` (including under `RUSTYPAD_CONFIG_DIR`), never inside
+    /// the versioned add-on folder.
+    pub fn recent_path() -> Option<PathBuf> {
+        let override_dir = Self::config_override();
+        #[cfg(windows)]
+        {
+            let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+            recent_path_in(override_dir.as_deref(), appdata.as_deref())
+        }
+        #[cfg(not(windows))]
+        {
+            let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            recent_path_in(override_dir.as_deref(), xdg.as_deref(), home.as_deref())
+        }
+    }
+
     /// Path of the 0.1.0 settings file, read only as a fallback.
     pub fn legacy_path() -> Option<PathBuf> {
         #[cfg(windows)]
@@ -299,6 +318,35 @@ pub fn settings_path_in(
             .join(".config")
     };
     Some(base.join("rustypad").join("settings.json"))
+}
+
+/// Pure Windows path rule for the recent-files list beside settings.
+#[cfg(windows)]
+pub fn recent_path_in(override_dir: Option<&Path>, appdata: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = override_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        return Some(dir.join("recent.json"));
+    }
+    let appdata = appdata.filter(|dir| !dir.as_os_str().is_empty())?;
+    Some(appdata.join("rustypad").join("recent.json"))
+}
+
+/// Pure non-Windows path rule for the recent-files list beside settings.
+#[cfg(not(windows))]
+pub fn recent_path_in(
+    override_dir: Option<&Path>,
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = override_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        return Some(dir.join("recent.json"));
+    }
+    let base = if let Some(dir) = xdg_config_home.filter(|dir| !dir.as_os_str().is_empty()) {
+        dir.to_path_buf()
+    } else {
+        home.filter(|dir| !dir.as_os_str().is_empty())?
+            .join(".config")
+    };
+    Some(base.join("rustypad").join("recent.json"))
 }
 
 /// Pure Windows recovery directory rule.
@@ -568,5 +616,59 @@ mod tests {
             Some(PathBuf::from("  "))
         );
         assert_eq!(override_from_env_value(Some(OsStr::new(""))), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recent_path_lives_beside_settings_and_respects_override() {
+        let override_dir = Path::new(r"C:\Tests\cfg");
+        let appdata = Path::new(r"C:\Users\me\AppData\Roaming");
+        assert_eq!(
+            recent_path_in(Some(override_dir), Some(appdata)),
+            Some(PathBuf::from(r"C:\Tests\cfg\recent.json"))
+        );
+        assert_eq!(
+            recent_path_in(None, Some(appdata)),
+            Some(PathBuf::from(
+                r"C:\Users\me\AppData\Roaming\rustypad\recent.json"
+            ))
+        );
+        assert_eq!(recent_path_in(None, None), None);
+        assert_eq!(
+            recent_path_in(Some(Path::new("")), Some(appdata)),
+            recent_path_in(None, Some(appdata))
+        );
+        // The live helper shares the directory of the default settings path.
+        match (Settings::default_path(), Settings::recent_path()) {
+            (Some(settings), Some(recent)) => {
+                assert_eq!(recent.file_name(), Some(OsStr::new("recent.json")));
+                assert_eq!(recent.parent(), settings.parent());
+            }
+            (None, None) => {}
+            (settings, recent) => {
+                panic!("settings path {settings:?} and recent path {recent:?} disagree")
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn recent_path_non_windows_lives_beside_settings_and_respects_override() {
+        let override_dir = Path::new("/tests/cfg");
+        let xdg = Path::new("/home/me/.config");
+        let home = Path::new("/home/me");
+        assert_eq!(
+            recent_path_in(Some(override_dir), Some(xdg), Some(home)),
+            Some(PathBuf::from("/tests/cfg/recent.json"))
+        );
+        assert_eq!(
+            recent_path_in(None, Some(xdg), Some(home)),
+            Some(PathBuf::from("/home/me/.config/rustypad/recent.json"))
+        );
+        assert_eq!(
+            recent_path_in(None, None, Some(home)),
+            Some(PathBuf::from("/home/me/.config/rustypad/recent.json"))
+        );
+        assert_eq!(recent_path_in(None, None, None), None);
     }
 }
