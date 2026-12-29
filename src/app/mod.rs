@@ -51,12 +51,15 @@ pub const ROOT_CONTEXT: &str = "rustypadRoot";
 /// Key context attached to the find/replace panel strip.
 pub const FIND_CONTEXT: &str = "rustypadFind";
 /// Key context attached to the find panel's virtual focus sink (non-input
-/// controls only; the text fields must never inherit it, or Enter/Space would
-/// be intercepted while typing).
+/// controls only; the text fields must never inherit it, or Enter would be
+/// intercepted while typing). Space activation is handled on key-up by the
+/// sink itself, not by a key-down binding (see `render_find_panel`).
 pub const FIND_CONTROLS_CONTEXT: &str = "rustypadFindControls";
-/// Key context attached to the open menu popup. Up/Down/Left/Right/Enter/Space
-/// are bound only here while the popup owns focus; the editor and dialog
-/// contexts are unaffected.
+/// Key context attached to the open menu popup. Up/Down/Left/Right/Enter are
+/// bound only here while the popup owns focus; the editor and dialog contexts
+/// are unaffected. Space activation is handled on key-up by the popup itself,
+/// so focus does not leave the menu before Windows delivers the Space
+/// character message (see `render_menu_overlay`).
 pub const MENU_CONTEXT: &str = "rustypadMenu";
 
 const TOPBAR_HEIGHT: f32 = 40.0;
@@ -172,12 +175,12 @@ pub fn bindings() -> Vec<KeyBinding> {
         // In the find panel, Tab/Shift+Tab move the virtual focus. The input
         // engine's own Tab handler propagates for single-line fields, so the
         // FIND_CONTEXT binding runs next; when the panel focus sink is focused
-        // it is the only Tab binding. Enter/Space only activate non-input
-        // controls (FIND_CONTROLS_CONTEXT is not an ancestor of the inputs).
+        // it is the only Tab binding. Enter only activates non-input controls
+        // (FIND_CONTROLS_CONTEXT is not an ancestor of the inputs); Space uses
+        // the focus sink's key-up handler for the same reason as the menu.
         KeyBinding::new("tab", FindFocusNext, Some(FIND_CONTEXT)),
         KeyBinding::new("shift-tab", FindFocusPrevious, Some(FIND_CONTEXT)),
         KeyBinding::new("enter", FindActivate, Some(FIND_CONTROLS_CONTEXT)),
-        KeyBinding::new("space", FindActivate, Some(FIND_CONTROLS_CONTEXT)),
         // Up and Down both toggle the focused Match case / Whole word control
         // when a panel control has virtual focus (other focus positions no-op,
         // and the input fields are outside FIND_CONTROLS_CONTEXT so their own
@@ -188,13 +191,15 @@ pub fn bindings() -> Vec<KeyBinding> {
         // the other shortcuts and has no conflict with text input.
         KeyBinding::new("f10", ToggleMenuBar, None),
         // Menu popup navigation only applies while the popup owns focus
-        // (MENU_CONTEXT is attached to the popup element itself).
+        // (MENU_CONTEXT is attached to the popup element itself). Space
+        // activates on key-up via the popup's own handler: activating on
+        // key-down refocuses the editor before Windows translates the same key
+        // into WM_CHAR, which would insert U+0020 into the document.
         KeyBinding::new("up", MenuUp, Some(MENU_CONTEXT)),
         KeyBinding::new("down", MenuDown, Some(MENU_CONTEXT)),
         KeyBinding::new("left", MenuLeft, Some(MENU_CONTEXT)),
         KeyBinding::new("right", MenuRight, Some(MENU_CONTEXT)),
         KeyBinding::new("enter", MenuActivate, Some(MENU_CONTEXT)),
-        KeyBinding::new("space", MenuActivate, Some(MENU_CONTEXT)),
         KeyBinding::new("escape", DismissMenu, Some(ROOT_CONTEXT)),
         KeyBinding::new("enter", DialogConfirm, Some(DIALOG_CONTEXT)),
         KeyBinding::new("escape", DialogCancel, Some(DIALOG_CONTEXT)),
@@ -4121,9 +4126,11 @@ impl Editor {
         }
     }
 
-    /// Space on a focused manager control. Unlike Enter on the row list this
-    /// never falls back to restoring the selected row when no control is
-    /// focused.
+    /// Space key-up on a focused manager control. Unlike Enter on the row list
+    /// this never falls back to restoring the selected row when no control is
+    /// focused. The dialog card invokes this on key-up so the Space character
+    /// message is discarded while the non-text card still holds focus, before
+    /// an action can return focus to the editor.
     fn activate_recovery_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
             return;
@@ -5809,9 +5816,11 @@ impl Editor {
         cx.notify();
     }
 
-    /// Space on the font dialog card when the card (not the filter field)
-    /// holds real focus: activates the virtually focused control. The filter
-    /// field keeps typing spaces because it owns real focus while active.
+    /// Space key-up on the font dialog card when the card (not the filter
+    /// field) holds real focus: activates the virtually focused control. The
+    /// key-up trigger keeps the Space character message out of the editor after
+    /// an action such as Cancel/Apply returns focus there. The filter field
+    /// keeps typing spaces because it owns real focus while active.
     fn activate_font_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.dialog, Some(Dialog::EditorFont)) {
             return;
@@ -7567,6 +7576,13 @@ impl Editor {
     }
 
     fn on_menu_activate(&mut self, _: &MenuActivate, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_menu_highlight(window, cx);
+    }
+
+    /// Activates the highlighted menu row, or the first actionable row when a
+    /// mouse-opened menu has no highlight. Shared by Enter (key-down binding)
+    /// and Space (the popup's key-up handler).
+    fn activate_menu_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(kind) = self.open_menu else {
             return;
         };
@@ -7653,6 +7669,13 @@ impl Editor {
     }
 
     fn on_find_activate(&mut self, _: &FindActivate, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_find_focused(window, cx);
+    }
+
+    /// Activates the virtually focused find panel control while the panel's
+    /// non-input focus sink owns focus. Shared by Enter (key-down binding) and
+    /// Space (the sink's key-up handler).
+    fn activate_find_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_use_document_actions() && self.find_focus.is_focused(window) {
             self.find_activate_focused(window, cx);
         }

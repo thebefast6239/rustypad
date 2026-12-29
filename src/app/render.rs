@@ -5,9 +5,10 @@ use std::sync::atomic::Ordering;
 
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Entity,
-    Focusable as _, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Render, Role, SharedString, Stateful, Styled, TextAlign, TextRun, Toggled, Window,
-    WindowControlArea, canvas, div, font, point, prelude::*, px, relative, rgb, svg,
+    Focusable as _, FontWeight, Hsla, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    ParentElement, Pixels, Render, Role, SharedString, Stateful, Styled, TextAlign, TextRun,
+    Toggled, Window, WindowControlArea, canvas, div, font, point, prelude::*, px, relative, rgb,
+    svg,
 };
 use gpui_component::input::{Input, RopeExt as _, Textarea, TextareaState};
 
@@ -1370,11 +1371,26 @@ impl Editor {
             // Virtual-focus sink: it owns the FIND_CONTROLS_CONTEXT key context
             // and tracks `find_focus`, but is deliberately not an ancestor of
             // the input fields, so Enter/Space keep their typing behavior.
+            // Space activates on key-up, not key-down: key-down activation can
+            // refocus the editor (e.g. Close, Replace All) before Windows
+            // translates the same key into WM_CHAR, inserting U+0020. Waiting
+            // for key-up lets the non-text sink receive and discard WM_CHAR
+            // first, and key repeat cannot activate more than once.
             .child(
                 div()
                     .id("find-controls-focus")
                     .key_context(FIND_CONTROLS_CONTEXT)
                     .track_focus(&self.find_focus)
+                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                        if event.keystroke.modifiers.modified()
+                            || event.keystroke.key != "space"
+                            || !this.find_focus.is_focused(window)
+                        {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        this.activate_find_focused(window, cx);
+                    }))
                     .w(px(0.0))
                     .h(px(0.0))
                     .flex_shrink_0(),
@@ -1483,6 +1499,24 @@ impl Editor {
             .id("menu-popup")
             .key_context(MENU_CONTEXT)
             .track_focus(&self.menu_focus)
+            // Space activates the highlighted row on key-up, not key-down:
+            // activating on key-down moves focus back to the editor before
+            // Windows translates the same key into WM_CHAR, which inserts a
+            // literal space into the document. On key-up the Space character
+            // message has already been discarded while the non-text popup held
+            // focus, key repeat produces only one key-up, and an already
+            // dismissed menu fails the focus/open-menu checks.
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                if event.keystroke.modifiers.modified()
+                    || event.keystroke.key != "space"
+                    || this.open_menu.is_none()
+                    || !this.menu_focus.is_focused(window)
+                {
+                    return;
+                }
+                cx.stop_propagation();
+                this.activate_menu_highlight(window, cx);
+            }))
             .track_scroll(&self.menu_scroll)
             .role(Role::Menu)
             .aria_label(kind.label(self.language))
@@ -2097,13 +2131,18 @@ impl Editor {
             .role(Role::Dialog)
             .aria_label(title)
             .aria_description(description)
-            // Space activates the focused manager control only while the card
-            // itself holds real focus and no modifiers are pressed. It is not
-            // bound globally so text fields in other dialogs keep typing spaces.
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            // Space activates the focused manager control on key-up only while
+            // the card itself holds real focus, no modifiers are pressed and
+            // the manager is still the open dialog. Activating on key-up keeps
+            // the action (which may refocus the editor or open another dialog)
+            // after Windows delivers the Space WM_CHAR, which the non-text card
+            // discards, so no U+0020 leaks into the editor. It is not bound
+            // globally so text fields in other dialogs keep typing spaces.
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
                 if event.keystroke.modifiers.modified()
                     || event.keystroke.key != "space"
                     || !this.dialog_focus.is_focused(window)
+                    || !matches!(this.dialog, Some(Dialog::RecoveryManager))
                 {
                     return;
                 }
@@ -2340,7 +2379,9 @@ impl Editor {
                     restore
                 } else {
                     restore
-                        .when(restore_ring, |style| style.shadow(focus_ring_shadows(p, s)))
+                        .when(restore_ring, |style| {
+                            style.shadow(focus_ring_shadows(p, s, p.content_bg()))
+                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.restore_manager_entry(index, window, cx);
@@ -2361,7 +2402,9 @@ impl Editor {
                     delete
                 } else {
                     delete
-                        .when(delete_ring, |style| style.shadow(focus_ring_shadows(p, s)))
+                        .when(delete_ring, |style| {
+                            style.shadow(focus_ring_shadows(p, s, p.content_bg()))
+                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.open_recovery_delete_confirm(index, window, cx);
@@ -2391,7 +2434,7 @@ impl Editor {
             p,
         )
         .when(refresh_focused, |style| {
-            style.shadow(focus_ring_shadows(p, s))
+            style.shadow(focus_ring_shadows(p, s, p.card_bg()))
         })
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
             cx.stop_propagation();
@@ -2405,7 +2448,7 @@ impl Editor {
             p,
         )
         .when(close_focused, |style| {
-            style.shadow(focus_ring_shadows(p, s))
+            style.shadow(focus_ring_shadows(p, s, p.card_bg()))
         })
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -3278,7 +3321,7 @@ impl Editor {
             p,
         )
         .when(control_ring(FontControl::Cancel), |style| {
-            style.shadow(focus_ring_shadows(p, s))
+            style.shadow(focus_ring_shadows(p, s, p.card_bg()))
         })
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.cancel_dialog(window, cx);
@@ -3293,7 +3336,9 @@ impl Editor {
                 ButtonKind::Primary,
                 p,
             )
-            .when(apply_ring, |style| style.shadow(focus_ring_shadows(p, s)))
+            .when(apply_ring, |style| {
+                style.shadow(focus_ring_shadows(p, s, p.card_bg()))
+            })
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.apply_font_dialog(window, cx);
             }))
@@ -3308,7 +3353,7 @@ impl Editor {
             .role(Role::Dialog)
             .aria_label(i18n::text(l, Key::EditorFontTitle))
             .aria_description(i18n::text(l, Key::EditorFontScopeNote))
-            // Space/Left/Right are handled on the card only while the card
+            // Left/Right change the font mode on key-down only while the card
             // itself holds focus (the filter field keeps its own typing and
             // arrow behavior when it owns focus). Tab/Shift+Tab are key
             // bindings on DIALOG_CONTEXT; single-line input propagates Tab, so
@@ -3318,10 +3363,6 @@ impl Editor {
                     return;
                 }
                 match event.keystroke.key.as_str() {
-                    "space" => {
-                        cx.stop_propagation();
-                        this.activate_font_focused(window, cx);
-                    }
                     "left" => {
                         cx.stop_propagation();
                         this.select_font_mode(false, window, cx);
@@ -3332,6 +3373,23 @@ impl Editor {
                     }
                     _ => {}
                 }
+            }))
+            // Space activates the virtually focused control on key-up, not
+            // key-down: Cancel/Apply return focus to the editor, so a key-down
+            // activation would let the following Space WM_CHAR land there as
+            // U+0020. While the non-text card holds focus the character is
+            // discarded; the key-up handler also re-checks that this dialog is
+            // still open, so a release after Escape/dismissal is ignored.
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                if event.keystroke.modifiers.modified()
+                    || event.keystroke.key != "space"
+                    || !this.dialog_focus.is_focused(window)
+                    || !matches!(this.dialog, Some(Dialog::EditorFont))
+                {
+                    return;
+                }
+                cx.stop_propagation();
+                this.activate_font_focused(window, cx);
             }))
             .occlude()
             .w(px(560.0 * s))
@@ -3452,7 +3510,9 @@ fn font_step_button(
         .child(glyph);
     if enabled {
         button = button
-            .when(focused, |style| style.shadow(focus_ring_shadows(p, s)))
+            .when(focused, |style| {
+                style.shadow(focus_ring_shadows(p, s, p.card_bg()))
+            })
             .bg(p.hover)
             .text_color(p.text)
             .cursor_pointer()
@@ -3716,16 +3776,35 @@ fn radio_indicator(selected: bool, p: Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// Solid accent ring drawn just outside a virtually focused dialog control
-/// without changing layout.
-fn focus_ring_shadows(p: Palette, s: f32) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: p.accent,
-        offset: gpui::point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(2.0 * s),
-        inset: false,
-    }]
+/// Two-layer focus indicator drawn just outside a virtually focused dialog
+/// control without changing layout: a 2×s accent ring separated from the
+/// control by a 2×s gap in `surface` (the dialog or list colour behind it).
+///
+/// GPUI paints drop shadows in array order behind the element background
+/// (`Window::paint_drop_shadows`), so the wider accent shadow is listed first
+/// and the surface-coloured shadow second: the second shadow covers the accent
+/// inside the control and in the 2×s gap. This keeps the ring visible on both
+/// translucent secondary fills (which previously let the accent shadow fill
+/// the whole button) and opaque accent primary fills (where a same-colour ring
+/// alone merged into the button). `surface` must be the colour actually
+/// painted beneath the control so the gap reads as a clean cut-out.
+fn focus_ring_shadows(p: Palette, s: f32, surface: Hsla) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: p.accent,
+            offset: gpui::point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(4.0 * s),
+            inset: false,
+        },
+        BoxShadow {
+            color: surface,
+            offset: gpui::point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(2.0 * s),
+            inset: false,
+        },
+    ]
 }
 
 /// Disabled primary button: neutral shell, tertiary text, no hover or click.
