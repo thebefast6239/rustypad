@@ -10,8 +10,8 @@ commits on top of the 0.1.1/docs history and **has not been pushed**. The
 latest public release/tag is `v0.1.1` (`2f5f727`), and the RustyFiles catalog
 still lists **0.1.1** (upstream `addons.json` unchanged; see the fresh
 2026-12-29 check below). The local package
-`dist\rustypad-0.1.2-x64.zip` (7,120,196 bytes, SHA-256
-`bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+`dist\rustypad-0.1.2-x64.zip` (7,127,139 bytes, SHA-256
+`500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
 `origin: local-build`) is **local-only and never a catalog value**. No tag,
 release, push or PR was created by agents.
 
@@ -147,8 +147,8 @@ their startup-error and integration work is now part of 0.1.2.
   helper fails closed under `CI`/`GITHUB_ACTIONS`; **public CI has not run for
   0.1.2**, so those 11 are not verified for 0.1.2 anywhere yet.
 - `package.bat` (release build) exit 0: `dist\rustypad-0.1.2-x64.zip`
-  **7,120,196 bytes**, SHA-256
-  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+  **7,127,139 bytes**, SHA-256
+  `500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
   `.sha256` 89 B, `package-manifest.json`, `rustypad-256.png`; exe
   `VERSIONINFO` 0.1.2. Local-only. `addon-check.bat` exit 0: Stage A PASS;
   Stages B/C `[----]` locally (no `dist\release-metadata.json`; catalog entry

@@ -302,10 +302,9 @@ large-file/recovery paths; the 0.1.0 release used temp+rename only):
   exits 0 original unchanged; RU quick pass); 18 curated owner screenshots
   staged in local `dist\screenshots-0.1.2\` (tracked `docs/screenshots/`
   remain 0.1.1 until approved). Local package
-  `dist\rustypad-0.1.2-x64.zip` (2026-12-29: 7,120,196 bytes, SHA-256
-  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
-  `origin: local-build`) is local-only, never catalog values (local values
-  updated after ZIP rebuild); 0.1.1 local package was 6,579,126 bytes SHA-256
+  `dist\rustypad-0.1.2-x64.zip` (2026-12-29: 7,127,139 bytes, SHA-256
+  `500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
+  `origin: local-build`) is local-only, never catalog values; 0.1.1 local package was 6,579,126 bytes SHA-256
   `76497f26...02b502c301` (historical).
   Catalog still lists 0.1.1 (PR #7111 merged 2026-12-28T15:08:44Z, merge
   `9af80104`; fresh 2026-12-29 `main` `bf12bb79` has 34 entries, `rustypad`

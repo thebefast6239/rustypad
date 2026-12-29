@@ -7,7 +7,7 @@
   remain **0.1.1** (`v0.1.1` = `2f5f727`, release id `500278352`, ZIP
   6,575,782 B; catalog `addons.json` at upstream `bf12bb79` still lists 0.1.1
   at index 23 with `locales.zh-Hans`, no `uninstall`). Local package
-  `dist\rustypad-0.1.2-x64.zip` (7,120,196 B, SHA-256 `bd59802a...65f10ce`,
+  `dist\rustypad-0.1.2-x64.zip` (7,127,139 B, SHA-256 `500c5ad6...c71c6`,
   `origin: local-build`) is local-only and never catalog provenance. Nothing
   was pushed/tagged/published/PR'd for 0.1.2.
 - **Rule 2 (public CI from tag) / Rule 3 (pinned entry) / Rule 7 (tried PR):**

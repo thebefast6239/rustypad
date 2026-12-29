@@ -35,8 +35,8 @@ failure not automated (in-session message path covered by multi-path batch
 error + structured-notice tests; body verified visually, not as UIA text
 node); curated 18 owner screenshots staged in local `dist\screenshots-0.1.2\`
 (tracked `docs/screenshots/` remain 0.1.1 until owner approval); `package.bat` local build
-`dist\rustypad-0.1.2-x64.zip` **7,120,196 bytes**, SHA-256
-`bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`
+`dist\rustypad-0.1.2-x64.zip` **7,127,139 bytes**, SHA-256
+`500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`
 (`origin: local-build`, local-only, never catalog values); `addon-check.bat`
 exit 0, Stage A PASS, Stages B/C `[----]` locally; M9 integration checks
 (scripts parse, offline catalog fixtures incl. `-LegacyRemovalReviewed`,
@@ -449,8 +449,8 @@ artifact and becomes the release body.
   (469 executed locally). The 11 file-symlink bodies have not run in public CI
   for 0.1.2 yet.
 - Local package: `package.bat` exit 0 (release build) —
-  `dist\rustypad-0.1.2-x64.zip`, **7,120,196 bytes**, SHA-256
-  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+  `dist\rustypad-0.1.2-x64.zip`, **7,127,139 bytes**, SHA-256
+  `500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
   `.sha256` 89 bytes, `package-manifest.json`, `rustypad-256.png`; exe
   `VERSIONINFO` 0.1.2. **Local-only; never catalog values.** `addon-check.bat`
   exit 0: Stage A PASS, Stages B/C `[----]` locally (no public

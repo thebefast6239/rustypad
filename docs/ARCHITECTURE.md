@@ -6,7 +6,7 @@ Repository version is **0.1.2** (`Cargo.toml`, `Cargo.lock` root,
 `assets/windows/rustypad.rc` `0,1,2,0`; bump commit `4795261`; final code HEAD
 `73584a0`). The latest public release/tag and catalog listing remain **0.1.1**
 (`v0.1.1` = `2f5f727`). All 0.1.2 commits are local; the local package
-`dist\rustypad-0.1.2-x64.zip` (7,120,196 bytes, SHA-256 `bd59802a...65f10ce`)
+`dist\rustypad-0.1.2-x64.zip` (7,127,139 bytes, SHA-256 `500c5ad6...c71c6`)
 is local-only. The 0.1.1 sections further below are kept as release history.
 
 ### Module map (0.1.2)

@@ -218,8 +218,8 @@ research lives in `docs/INTEGRATION.md`; compliance status in
   Public HTTPS 0.1.1 install/Open/live look/Remove and a real public 0.1.0 →
   0.1.1 update remain unverified.
 - rustypad **0.1.2** is a local release candidate (version 0.1.2; final code
-  HEAD `73584a0`; target host patch base `bf12bb79`; local package 7,120,196 B,
-  SHA-256 `bd59802a...65f10ce`, **local-only**). Not pushed/tagged/published/
+  HEAD `73584a0`; target host patch base `bf12bb79`; local package 7,127,139 B,
+  SHA-256 `500c5ad6...c71c6`, **local-only**). Not pushed/tagged/published/
   cataloged. Local checks (2026-12-29): `check.bat` exit 0; `cargo test
   --locked` reports 480 passed (355 lib + 17 encodings + 41 file_io + 10
   language + 10 recent + 16 recovery + 7 session + 8 settings + 11 startup + 5

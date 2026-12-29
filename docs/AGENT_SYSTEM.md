@@ -791,9 +791,8 @@ CI/tag release and public HTTPS RustyFiles install verification.
   multi-path batch error + structured-notice tests; body verified visually,
   not as UIA text node); curated 18 owner screenshots staged in local
   `dist\screenshots-0.1.2\` (tracked `docs/screenshots/` remain 0.1.1 until
-  owner approval); local package `dist\rustypad-0.1.2-x64.zip` 7,120,196
-  bytes SHA-256 `bd59802a...65f10ce` (local-only; to be updated after local
-  ZIP rebuild); `addon-check.bat` Stage A
+  owner approval); local package `dist\rustypad-0.1.2-x64.zip` 7,127,139
+  bytes SHA-256 `500c5ad6...c71c6` (local-only); `addon-check.bat` Stage A
   PASS, B/C `[----]` locally; M9 integration checks (scripts parse PS 5.1/7,
   offline catalog fixtures incl. `-LegacyRemovalReviewed`, isolated
   `--uninstall` exit 0 with real HKCU untouched, host patch rebased to

@@ -17,11 +17,10 @@ Never claim a check passed unless it was actually run and observed.
   cataloged. Latest public release/tag and catalog listing remain **0.1.1**
   (`v0.1.1` = `2f5f727`; catalog PR #7111 merged 2026-12-28T15:08:44Z; catalog
   lists 0.1.1 experimental).
-- Local package `dist\rustypad-0.1.2-x64.zip` = **7,120,196 bytes**, SHA-256
-  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+- Local package `dist\rustypad-0.1.2-x64.zip` = **7,127,139 bytes**, SHA-256
+  `500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
   `origin: local-build`, exe VERSIONINFO 0.1.2 — **local-only, never catalog
-  provenance** (local values will be updated after the ZIP is rebuilt for the
-  final README; README no longer cites them).
+  provenance**.
 - **Final QA on the 0.1.2 build (HEAD `73584a0`; release exe 17,378,304 B,
   VERSIONINFO 0.1.2, SHA-256
   `031589423B3C4B2262D6D452708520748184E615C4929E8F42782AB7C09BA9B0`):

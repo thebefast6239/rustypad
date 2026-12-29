@@ -17,8 +17,8 @@ publication questions. Read `docs/RELEASE.md`, `docs/PROJECT_STATUS.md`,
 not pushed, tagged, released, published or cataloged.** `Cargo.toml`,
 `Cargo.lock` root and `assets/windows/rustypad.rc` are 0.1.2 (`4795261`; final
 code HEAD `73584a0`); local `main` not pushed. Local package
-`dist\rustypad-0.1.2-x64.zip` = 7,120,196 bytes, SHA-256
-`bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`
+`dist\rustypad-0.1.2-x64.zip` = 7,127,139 bytes, SHA-256
+`500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`
 (`origin: local-build`; never catalog values). The latest public release/tag
 and catalog listing remain **0.1.1** (tag `v0.1.1` = `2f5f727`, release id
 `500278352`, published 2026-12-28, 4 assets by `github-actions[bot]`, ZIP
@@ -70,8 +70,7 @@ and catalog listing remain **0.1.1** (tag `v0.1.1` = `2f5f727`, release id
     evidence (`ui-verify-0.1.2-final-7c1e3b9a\owner-screens\`), staged for
     owner review in local `dist\screenshots-0.1.2\`; tracked
     `docs/screenshots/` remain 0.1.1 until approved. `package.bat` local build
-    PASS (ZIP above; exe VERSIONINFO 0.1.2; local size/hash updated after ZIP
-    rebuild). `addon-check.bat` exit 0: Stage A PASS; Stages B/C `[----]`
+    PASS (ZIP above; exe VERSIONINFO 0.1.2). `addon-check.bat` exit 0: Stage A PASS; Stages B/C `[----]`
     locally (no public `release-metadata.json`; catalog entry still 0.1.1). M9
     integration checks: scripts parse PS 5.1/7.7.1; `prepare-addon-entry.ps1`
     offline fixtures pass PS 5.1/7 incl. `-LegacyRemovalReviewed` gate; isolated

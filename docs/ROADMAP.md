@@ -6,7 +6,7 @@ candidate (`Cargo.toml`, `Cargo.lock` root and `assets/windows/rustypad.rc`
 are 0.1.2; final code HEAD `73584a0`; local `main` not pushed; no tag, release,
 catalog PR or public publication). The latest public release and catalog
 listing remain **0.1.1**. The local package
-`dist\rustypad-0.1.2-x64.zip` (7,120,196 bytes, SHA-256 `bd59802a...65f10ce`)
+`dist\rustypad-0.1.2-x64.zip` (7,127,139 bytes, SHA-256 `500c5ad6...c71c6`)
 is local-only. Before any catalog entry adds `"uninstall"`, coordinate the
 legacy-host hazard with the RustyFiles maintainer; the separate
 [F4/Settings host patch](../integration/) is optional/unmerged, rebased to
@@ -112,8 +112,8 @@ the **0.1.2** local candidate instead.
   keyboard/a11y, 49 languages/22 scenarios/layouts/live switches, find wrap
   28/28 passed; curated 18 owner screenshots staged for review in local
   `dist\screenshots-0.1.2\` (tracked `docs/screenshots/` remain 0.1.1 until
-  approved); `package.bat` local ZIP 7,120,196 bytes SHA-256
-  `bd59802a...65f10ce` (local values updated after ZIP rebuild);
+  approved); `package.bat` local ZIP 7,127,139 bytes SHA-256
+  `500c5ad6...c71c6`;
   `addon-check.bat` Stage A PASS, B/C `[----]` locally.
 - **Pending for 0.1.2 (owner-only):** review (including the curated 0.1.2
   screenshots); push `main`; tag `v0.1.2` → GitHub Actions official release;

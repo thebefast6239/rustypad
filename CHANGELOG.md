@@ -12,8 +12,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 0.1.2 commits exist only on the local `main`; nothing was pushed, tagged,
 released, uploaded or submitted to the RustyFiles catalog. The latest public
 release and catalog listing remain **0.1.1**. The local candidate package
-`dist\rustypad-0.1.2-x64.zip` (7,120,196 bytes, SHA-256
-`bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+`dist\rustypad-0.1.2-x64.zip` (7,127,139 bytes, SHA-256
+`500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
 `origin: local-build`) is **not** catalog provenance.
 
 ### Added — Tabs and multiple documents
@@ -259,8 +259,8 @@ release and catalog listing remain **0.1.1**. The local candidate package
   the final build (9/9 de-DE recheck, fr-FR spot-check PASS). Final startup/Open
   error checks PASS 28/28 on the final build (details above).
 - `package.bat` (release build) exit 0: `dist\rustypad-0.1.2-x64.zip`
-  **7,120,196 bytes**, SHA-256
-  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+  **7,127,139 bytes**, SHA-256
+  `500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
   `.sha256` 89 bytes, `package-manifest.json`, `rustypad-256.png`; exe
   `VERSIONINFO` 0.1.2. Local-only, never catalog values. `addon-check.bat` exit
   0: Stage A PASS; Stages B/C `[----]` locally (no `dist\release-metadata.json`;

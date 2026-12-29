@@ -91,8 +91,8 @@ work. The detailed researched state lives in `docs/INTEGRATION.md`,
   Save exits 0 original unchanged; RU quick pass; native File→Open dialog
   failure not automated, in-session message path covered by multi-path batch
   error + structured-notice tests, body verified visually not as UIA text
-  node). Local package `dist\rustypad-0.1.2-x64.zip` 7,120,196 B SHA-256
-  `bd59802a...65f10ce` (local-only; updated after ZIP rebuild). GUI QA passed
+  node). Local package `dist\rustypad-0.1.2-x64.zip` 7,127,139 B SHA-256
+  `500c5ad6...c71c6` (local-only). GUI QA passed
   keyboard/a11y, 49 languages (22/22 scenarios, 49/49 smoke, 19 layouts,
   live de→fr→zh-Hans→ar→ru), find wrap 28/28, discard wording. Curated 18
   owner screenshots staged in local `dist\screenshots-0.1.2\`; tracked

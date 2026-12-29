@@ -37,8 +37,8 @@ pushed. Latest public release/tag and catalog listing remain **0.1.1** (`v0.1.1`
 [#7111](https://github.com/gelenmedya/rustyfiles/pull/7111) merged
 2026-12-28T15:08:44Z, merge commit `9af80104`). `v0.1.0` (tag `31ceda6`,
 catalog PR #7018 merged 2026-12-27) is earlier history. The local package
-`dist\rustypad-0.1.2-x64.zip` (7,120,196 bytes, SHA-256
-`bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+`dist\rustypad-0.1.2-x64.zip` (7,127,139 bytes, SHA-256
+`500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
 `origin: local-build`) is **local-only and never a catalog value**. 0.1.2
 implements tabs, encodings, larger files, find/replace, line numbers, recent
 files, editor font/size overrides, drag-and-drop, session restore, a recovery
@@ -534,11 +534,10 @@ Curated owner screenshots: 18 PNGs captured in QA evidence
 (`ui-verify-0.1.2-final-7c1e3b9a\owner-screens\`), staged for owner review in
 local gitignored `dist\screenshots-0.1.2\`; tracked `docs/screenshots/` remain
 0.1.1 until owner approval. `package.bat` local build (release):
-`dist\rustypad-0.1.2-x64.zip`, **7,120,196 bytes**, SHA-256
-`bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`, `.sha256`
+`dist\rustypad-0.1.2-x64.zip`, **7,127,139 bytes**, SHA-256
+`500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`, `.sha256`
 89 bytes, `package-manifest.json`, `rustypad-256.png`; exe VERSIONINFO 0.1.2
-(**local-only, never catalog values**; these local values will be updated after
-the local ZIP is rebuilt for the final README). `addon-check.bat` exit 0: Stage
+(**local-only, never catalog values**). `addon-check.bat` exit 0: Stage
 A PASS, Stages B/C `[----]` locally (no public `release-metadata.json`; catalog
 entry still 0.1.1). M9 integration: host patch rebased to `bf12bb79` (`64d4a40`;
 apply check + rustfmt OK; **full host compile/tests NOT run** due network);
@@ -626,8 +625,8 @@ A task is done only when:
 (`4795261`; final code HEAD `73584a0`); all 0.1.2 commits are local on `main`.
 The latest public release/tag and catalog listing remain **0.1.1** (see the
 0.1.1 history below). The local package `dist\rustypad-0.1.2-x64.zip`
-(7,120,196 bytes, SHA-256
-`bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+(7,127,139 bytes, SHA-256
+`500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
 `origin: local-build`) is local-only and never catalog provenance.
 
 - **Implemented (local verified):** M1 tabs; M2 encodings (UTF-16 LE/BE,
@@ -694,9 +693,8 @@ The latest public release/tag and catalog listing remain **0.1.1** (see the
   narrow-scaled wrap PASS 28/28. Curated owner screenshots: 18 PNGs in QA
   evidence (`ui-verify-0.1.2-final-7c1e3b9a\owner-screens\`), staged for owner
   review in local gitignored `dist\screenshots-0.1.2\`; tracked
-  `docs/screenshots/` remain 0.1.1 until approved. Local package 7,120,196
-  bytes SHA-256 `bd59802a...65f10ce` (local values to be updated after the
-  local ZIP rebuild for the final README); `addon-check.bat` Stage A PASS, B/C
+  `docs/screenshots/` remain 0.1.1 until approved. Local package 7,127,139
+  bytes SHA-256 `500c5ad6...c71c6`; `addon-check.bat` Stage A PASS, B/C
   `[----]` locally. M9 integration checks: host patch rebase (above);
   `test-addon.ps1`/`test-addon-lifecycle.ps1`/`prepare-addon-entry.ps1` parse
   OK PS 5.1/7.7.1; `prepare-addon-entry.ps1` offline fixtures PASS PS 5.1/7

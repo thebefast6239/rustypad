@@ -5,8 +5,8 @@
 **Status 2026-12-29:** the repository is at version **0.1.2** as a **local
 release candidate** (final code HEAD `73584a0`; all commits local, not pushed,
 tagged, published or cataloged). The latest public release and catalog listing
-remain **0.1.1**. The local package `dist\rustypad-0.1.2-x64.zip` (7,120,196
-bytes, SHA-256 `bd59802a...65f10ce`) is local-only. Three independent choices
+remain **0.1.1**. The local package `dist\rustypad-0.1.2-x64.zip` (7,127,139
+bytes, SHA-256 `500c5ad6...c71c6`) is local-only. Three independent choices
 determine how a file opens:
 
 - **Start and HyperSearch** use shortcuts managed by installed RustyFiles
@@ -117,8 +117,8 @@ as 0.1.1.
   dialog message path is covered by the multi-path batch error over an open
   document + structured-notice tests, and the message body was verified
   visually (not as a UIA text node).
-- Local package/readiness: `package.bat` exit 0 (local ZIP 7,120,196 bytes,
-  SHA-256 `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`,
+- Local package/readiness: `package.bat` exit 0 (local ZIP 7,127,139 bytes,
+  SHA-256 `500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`,
   local-only);
   `addon-check.bat` exit 0, Stage A PASS, Stages B/C `[----]` locally.
 - PR assessment (`.agent/reports/0.1.2-pr-assessment.md`): **no RustyFiles code
@@ -772,8 +772,8 @@ Settings menu after a local override. rustypad never writes `look.json`.
 ## 7. Packaging, CI and catalog
 
 - **0.1.2 local release candidate (2026-12-29; not published):** `package.bat`
-  built `dist\rustypad-0.1.2-x64.zip` locally (7,120,196 bytes, SHA-256
-  `bd59802af59b267def2f9e399fd84fd7dbb6d21ed861d6c63b7c508ca65f10ce`;
+  built `dist\rustypad-0.1.2-x64.zip` locally (7,127,139 bytes, SHA-256
+  `500c5ad626073f6b6a0e3b330ecbf04ffb16b1978791ffa46bdb12493ecb71c6`;
   `origin: local-build`; exe VERSIONINFO 0.1.2; local-only, never catalog
   values). `addon-check.bat` exit 0: Stage A PASS; Stages B/C `[----]` locally
   (no public `release-metadata.json`; catalog still lists 0.1.1). No
