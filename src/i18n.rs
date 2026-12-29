@@ -34,7 +34,9 @@
 //!    English; `Few` keys use English's `Other` placeholder set.
 //!    `DecimalSeparator` is one non-alphanumeric character;
 //!    `Month01`..`Month12` are non-empty. Text must not contain control
-//!    characters other than `\n` (no `\r`).
+//!    characters other than `\n` (no `\r`), and bidi control characters
+//!    (`U+061C`, `U+200E`, `U+200F`, `U+202A`–`U+202E`, `U+2066`–`U+2069`)
+//!    are rejected; ZWNJ (`U+200C`) stays allowed for Persian.
 //! 2. Register the file in `LOCALE_FILES` with its [`Language`], canonical code
 //!    and `include_str!` source, keeping [`Language::ALL`] order.
 //! 3. Run the tests: the catalog validation test checks every registered file
@@ -389,11 +391,12 @@ fn find_locale_by_primary(primary: &str) -> Option<Language> {
 ///
 /// Rules: `tr*` → Turkish; `en*` except exact `en-GB` → English; system RTL
 /// tags (`ar`, `he`, `iw`, `fa`) → English (explicit codes can still select
-/// RTL languages via [`Language::from_code`]); then an exact locale code;
-/// then specials (`zh` with `-tw`/`-hk`/`-mo`/`-hant` → `zh-Hant` else
-/// `zh-Hans`, `sr` → `sr-Cyrl`, `no`/`nb`/`nn` → `nb-NO`, `es-ES` → `es-ES`
-/// else `es-419`, `pt-BR` → `pt-BR` else `pt-PT`, `en-GB` → `en-GB`); then the
-/// first locale code with the same primary tag; otherwise English.
+/// RTL languages via [`Language::from_code`]); then an exact locale code
+/// (this is how exact `en-GB` resolves to `EnGb`); then specials (`zh` with
+/// `-tw`/`-hk`/`-mo`/`-hant` → `zh-Hant` else `zh-Hans`, `sr` → `sr-Cyrl`,
+/// `no`/`nb`/`nn` → `nb-NO`, `es-ES` → `es-ES` else `es-419`, `pt-BR` →
+/// `pt-BR` else `pt-PT`); then the first locale code with the same primary
+/// tag; otherwise English.
 pub fn match_tag(tag: &str) -> Language {
     let tag = tag.trim();
     let lower = tag.to_ascii_lowercase();
@@ -424,7 +427,6 @@ pub fn match_tag(tag: &str) -> Language {
         "no" | "nb" | "nn" => Some("nb-NO"),
         "es" => Some(if lower == "es-es" { "es-ES" } else { "es-419" }),
         "pt" => Some(if lower == "pt-br" { "pt-BR" } else { "pt-PT" }),
-        "en" => Some("en-GB"),
         _ => None,
     };
     if let Some(language) = special.and_then(find_locale_by_code) {
@@ -2857,6 +2859,17 @@ mod tests {
         assert_eq!(env_language(&[("LC_ALL", "C.UTF-8")]), Language::En);
     }
 
+    /// Bidi control characters rejected in locale text: ALM (`U+061C`), LRM
+    /// (`U+200E`), RLM (`U+200F`), embeddings/overrides (`U+202A`–`U+202E`)
+    /// and isolates (`U+2066`–`U+2069`). ZWNJ (`U+200C`) stays allowed: it is
+    /// a format character that Persian (`fa-IR`) uses legitimately in words.
+    fn is_bidi_control(character: char) -> bool {
+        matches!(
+            character,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+    }
+
     fn scan_placeholders(template: &str) -> (std::collections::BTreeSet<String>, bool) {
         let bytes = template.as_bytes();
         let mut names = std::collections::BTreeSet::new();
@@ -2989,6 +3002,12 @@ mod tests {
                         "{code}: control character in {}",
                         key.name()
                     );
+                    assert!(
+                        !is_bidi_control(ch),
+                        "{code}: bidi control character U+{:04X} in {} (ZWNJ U+200C stays allowed)",
+                        u32::from(ch),
+                        key.name()
+                    );
                 }
                 let (placeholders, stray) = scan_placeholders(value);
                 assert!(!stray, "{code}: stray brace in {}", key.name());
@@ -3060,6 +3079,31 @@ mod tests {
         );
         assert!(seen_codes.contains("en"));
         assert!(seen_codes.contains("ru-RU"));
+    }
+
+    #[test]
+    fn bidi_control_validation_rejects_marks_and_isolates_but_allows_zwnj() {
+        for rejected in [
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+            '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            assert!(
+                is_bidi_control(rejected),
+                "U+{:04X} must be rejected as a bidi control",
+                u32::from(rejected)
+            );
+        }
+        // Plain text, line breaks and ZWNJ (used legitimately inside Persian
+        // words) are not bidi controls and stay accepted.
+        for allowed in ['A', 'Ж', 'ژ', ' ', '\n', '\u{200C}'] {
+            assert!(
+                !is_bidi_control(allowed),
+                "U+{:04X} must stay allowed",
+                u32::from(allowed)
+            );
+        }
+        assert!("text\u{200F}".chars().any(is_bidi_control));
+        assert!(!"حذف\u{200C}سالم".chars().any(is_bidi_control));
     }
 
     #[test]

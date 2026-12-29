@@ -33,19 +33,29 @@ locale code, never `system`) and passes its preference as `--lang`, which may st
 contract in RustyFiles `docs/addons/look.md`: "Follow it when supported, otherwise use English. The launch
 argument can still say `system`."
 
-- `look.json` `language` wins over `--lang` when supported. A local theme override changes only theme,
-  colours and material; typography and language still follow `look.json` when present (else `--lang`/system).
-- `--lang system` and an absent value follow Windows UI language via `GetUserDefaultUILanguage` →
-  `LCIDToLocaleName`, mapped with RustyFiles' `rf-i18n` rules (`match_tag`):
+- `look.json` `language` wins over `--lang` when supported. An empty or whitespace-only `language` value is
+  ignored when `look.json` is parsed, so it falls through to `--lang` and then the system language. An
+  unsupported non-empty `language` code resolves to English and does not fall back to `--lang`. A local
+  theme override changes only theme, colours and material; typography and language still follow `look.json`
+  when present (else `--lang`/system).
+- An absent, empty or whitespace-only `--lang` value and `--lang system` follow the system language below;
+  an unsupported non-empty `--lang` code resolves to English.
+- System language on Windows: `GetUserDefaultUILanguage` → `LCIDToLocaleName`, mapped with RustyFiles'
+  `rf-i18n` rules (`match_tag`):
   - primary `tr` → `tr`; primary `en` except exact `en-GB` → `en`; primary `ar`, `he`, `iw` or `fa` →
     English (system RTL tags stay English);
-  - then an exact locale code (case-insensitive);
+  - then an exact locale code (case-insensitive; exact `en-GB` resolves here);
   - then specials: `zh` with `-tw`/`-hk`/`-mo`/`-hant` → `zh-Hant`, else `zh-Hans`; `sr` → `sr-Cyrl`;
     `no`/`nb`/`nn` → `nb-NO`; `es-ES` → `es-ES`, other `es` → `es-419`; `pt-BR` → `pt-BR`, other `pt` →
     `pt-PT`; then the first locale with the same primary subtag, else `en`.
-- `look.json` codes are trimmed, control-character checked and lowercased when parsed; matching is ASCII
-  case-insensitive. Explicit codes accept `_` for `-` and legacy aliases `en-US` → `en`, `tr-TR` → `tr`,
-  `ru` → `ru-RU`. Unsupported, short (`de`) or empty codes fall back to English.
+- Recognized explicit codes are only `en`, `tr`, the 47 locale codes above, and the legacy aliases
+  `en-US` → `en`, `tr-TR` → `tr`, `ru` → `ru-RU`. `look.json` codes are trimmed, control-character checked
+  and lowercased when parsed; `--lang` values are trimmed and ignored when empty or containing control
+  characters. Matching is ASCII case-insensitive and accepts `_` for `-`. Any other non-empty code
+  resolves to English.
+- Off Windows, the system language reads `LC_ALL`, `LC_MESSAGES`, then `LANG` (each value stripped at `.`
+  and `@`, with `_` converted to `-`). `C` and `POSIX` are skipped and the next variable is tried; this
+  simple first-usable-variable rule is deliberate, and the Windows target is unaffected.
 
 ## Live switching
 
@@ -68,7 +78,9 @@ cannot change language mid-dialog (close and reopen it).
   unknown placeholders stay literal, and translations are never passed to `format!`.
 - Placeholder rules: `{ident}` uses ASCII letters, digits and `_`, must match English's placeholder set per
   key, and names are never translated. Order may change for grammar. No stray braces. Only `\n` is allowed
-  as a control character (no `\r`, tabs or bidi controls); keep `\n\n` paragraph breaks.
+  as a control character (no `\r` or tabs); bidi control characters (`U+061C`, `U+200E`, `U+200F`,
+  `U+202A`–`U+202E`, `U+2066`–`U+2069`) are rejected, while ZWNJ (`U+200C`) stays allowed for Persian.
+  Keep `\n\n` paragraph breaks.
 - Special keys: `DecimalSeparator` is one non-alphanumeric character used by `format_megabytes` (`.`,
   `,`, `٫`); `Month01`..`Month12` are non-empty month names without placeholders; `SnapshotTime` uses
   `{month}`, `{day}`, `{year}`, `{hour}`, `{minute}` once each in a 24-hour arrangement; `EditorFontSample`
@@ -76,6 +88,8 @@ cannot change language mid-dialog (close and reopen it).
   `{total}`) translate only the unit words; `EncodingNotRepresentableExample` (`{samples}`) follows
   `{label}`. Brand names (`rustypad`, `RustyFiles`, `Windows`), encoding names and filter patterns stay
   unchanged; the safety glossary keeps action terms consistent and preserves safety-message meaning.
+  `ButtonDiscard` (the Recovered dialog's button that irreversibly deletes the recovery snapshot) uses
+  each locale's `ButtonDelete` term, so a destructive action is never labelled "Ignore"/"Cancel"/"Reject".
 - Plurals use `One`/`Few`/`Other` (`ReplaceAll*`, `EncodingNotRepresentable*`, `SaveErrorUnrepresentable*`).
   English and most languages use `One` for exactly 1. Seven three-form languages (`ru-RU`, `uk-UA`,
   `be-BY`, `sr-Cyrl`, `hr-HR`, `lt-LT`, `lv-LV`) use the Slavic/Baltic rule: `One` for n%10 == 1 and
@@ -109,13 +123,14 @@ Indic, Khmer, Thai and other scripts. Per-script font stacks are not configured 
 
 ## Testing and provenance
 
-Automated tests in `src/i18n.rs`: catalog completeness and placeholder parity
-(`registered_locale_files_are_complete_and_match_placeholders`), key catalog ordering, all 49 codes in
-order, `match_tag` mapping parity, non-Windows locale environment parsing, English fallback for
-unregistered/broken tables and missing keys, single-pass template rendering, plural selection, and exact
-English/Russian outputs. GUI samples planned and tracked in `docs/PROJECT_STATUS.md` /
-`docs/MANUAL_TESTING.md` (not automated): long labels (de-DE at 125% and minimum window, fr-FR, es-419),
-RTL shaping (ar), shaping for hi-IN/th-TH/ta/km-KH, menus, About, Find/Replace, Editor Font, encoding
+Automated tests in `src/i18n.rs`: catalog completeness, placeholder parity and control/bidi-control
+rejection (`registered_locale_files_are_complete_and_match_placeholders`), the bidi-control helper, key
+catalog ordering, all 49 codes in order, `match_tag` mapping parity, non-Windows locale environment
+parsing, English fallback for unregistered/broken tables and missing keys, single-pass template rendering,
+plural selection, and exact English/Russian outputs. Representative-language GUI verification is performed
+manually and reported in the release notes/owner report (there is no automated GUI language checklist
+yet): long strings and 125% scaling (de-DE, fr-FR, es-419), RTL shaping (ar), CJK/Indic/Thai/Khmer fonts
+(ja-JP, zh-Hans/zh-Hant, hi-IN, ta, th-TH, km-KH), menus, About, Find/Replace, Editor Font, encoding
 chooser, conflict/recovery dialogs, native dialogs and live language switching.
 
 The 47 translations were authored for rustypad by AI translation passes using rustypad's own English
