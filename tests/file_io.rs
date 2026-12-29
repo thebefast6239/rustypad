@@ -5,11 +5,16 @@ mod common;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
 
 use common::TempDir;
 use rustypad::file_io::{
-    ConflictKind, LineEnding, MAX_FILE_SIZE, ReadFileError, SaveError, SaveExpectation,
-    TextEncoding, read_text_file, same_file_path, write_text_file,
+    ConflictKind, LineEnding, MAX_FILE_SIZE, MAX_FILE_SIZE_LABEL, ReadFileError, SaveError,
+    SaveExpectation, TextEncoding, read_text_file, read_text_file_cancellable,
+    read_text_file_with_encoding, read_text_file_with_encoding_cancellable, same_file_path,
+    write_text_file,
 };
 
 #[test]
@@ -327,6 +332,8 @@ fn legacy_bytes_ask_for_an_encoding_on_windows_only() {
 
 #[test]
 fn files_over_the_size_limit_are_refused_without_reading_them() {
+    assert_eq!(MAX_FILE_SIZE, 32 * 1024 * 1024);
+    assert_eq!(MAX_FILE_SIZE_LABEL, "32 MB");
     let dir = TempDir::new("large");
     let path = dir.join("large.txt");
     let file = fs::File::create(&path).unwrap();
@@ -334,11 +341,206 @@ fn files_over_the_size_limit_are_refused_without_reading_them() {
     drop(file);
 
     let error = read_text_file(&path).unwrap_err();
-    match error {
-        ReadFileError::TooLarge { size, .. } => assert_eq!(size, MAX_FILE_SIZE + 1),
+    match &error {
+        ReadFileError::TooLarge { size, .. } => assert_eq!(*size, MAX_FILE_SIZE + 1),
         other => panic!("unexpected error: {other:?}"),
     }
+    let message = error.user_message();
+    assert!(message.contains("32 MB"));
+    assert!(
+        message.contains(&(MAX_FILE_SIZE + 1).to_string()),
+        "the exact oversize byte count stays in the message"
+    );
+    let localized = rustypad::i18n::read_error_message(rustypad::i18n::Language::Ru, &error);
+    assert!(localized.contains("32 МБ"));
+    assert!(localized.contains("large.txt"));
     assert_eq!(fs::metadata(&path).unwrap().len(), MAX_FILE_SIZE + 1);
+
+    // The cancellable reader applies the same cap and message.
+    let cancel = AtomicBool::new(false);
+    let progress = AtomicU64::new(0);
+    let error = read_text_file_cancellable(&path, &cancel, &progress).unwrap_err();
+    assert!(matches!(error, ReadFileError::TooLarge { .. }));
+    assert_eq!(progress.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn eight_mib_file_saves_and_reads_back_with_fingerprint_intact() {
+    let dir = TempDir::new("eight-mib-roundtrip");
+    let path = dir.join("eight-mib.txt");
+    // Just over the 8 MiB background-load threshold, so this also covers the
+    // read path a large file takes without needing a GUI.
+    let target_len = 8 * 1024 * 1024 + 1;
+    let line = "rustypad 8 MiB save and read roundtrip line\n";
+    let mut content = String::with_capacity(target_len);
+    while content.len() + line.len() <= target_len {
+        content.push_str(line);
+    }
+    while content.len() < target_len {
+        content.push('x');
+    }
+    assert_eq!(content.len(), target_len);
+
+    let written = write_text_file(
+        &path,
+        &content,
+        LineEnding::Lf,
+        TextEncoding::Utf8,
+        SaveExpectation::Absent,
+    )
+    .expect("8 MiB file should save");
+    assert_eq!(written.len, target_len as u64);
+    let expected_hash: [u8; 32] = Sha256::digest(content.as_bytes()).into();
+    assert_eq!(written.sha256, expected_hash);
+    assert_eq!(
+        fs::metadata(&path).expect("saved file metadata").len(),
+        target_len as u64
+    );
+
+    let loaded = read_text_file(&path).expect("8 MiB file should load");
+    assert_eq!(loaded.text.len(), target_len);
+    assert_eq!(loaded.text, content);
+    assert_eq!(loaded.encoding, TextEncoding::Utf8);
+    assert_eq!(loaded.line_ending, LineEnding::Lf);
+    assert_eq!(loaded.fingerprint.len, target_len as u64);
+    assert_eq!(loaded.fingerprint.sha256, expected_hash);
+    assert_eq!(loaded.fingerprint.len, written.len);
+    assert_eq!(loaded.fingerprint.sha256, written.sha256);
+    assert_eq!(loaded.fingerprint.resolved_target, written.resolved_target);
+    assert_eq!(loaded.fingerprint.logical_target, written.logical_target);
+
+    // The cancellable reader used for background opens reports the same data.
+    let cancel = AtomicBool::new(false);
+    let progress = AtomicU64::new(0);
+    let background = read_text_file_cancellable(&path, &cancel, &progress)
+        .expect("8 MiB file should load through the cancellable reader");
+    assert_eq!(background, loaded);
+    assert_eq!(progress.load(Ordering::Relaxed), target_len as u64);
+}
+
+#[test]
+fn cancellable_reads_report_progress_and_match_regular_reads() {
+    let dir = TempDir::new("cancellable-progress");
+    let path = dir.join("large.txt");
+    let line = "0123456789 abcdefghijklmnopqrstuvwxyz\n";
+    let mut content = String::new();
+    // Just over 2 MiB so the reader crosses several 1 MiB chunks.
+    while content.len() < 2 * 1024 * 1024 + 512 * 1024 {
+        content.push_str(line);
+    }
+    fs::write(&path, &content).unwrap();
+    let raw_len = fs::metadata(&path).unwrap().len();
+
+    let cancel = AtomicBool::new(false);
+    let progress = AtomicU64::new(0);
+    let loaded = read_text_file_cancellable(&path, &cancel, &progress).unwrap();
+    assert_eq!(loaded.text, content);
+    assert_eq!(loaded.fingerprint.len, raw_len);
+    assert_eq!(loaded.encoding, TextEncoding::Utf8);
+    assert_eq!(progress.load(Ordering::Relaxed), raw_len);
+
+    let cancel = AtomicBool::new(false);
+    let progress = AtomicU64::new(0);
+    let explicit =
+        read_text_file_with_encoding_cancellable(&path, TextEncoding::Utf8, &cancel, &progress)
+            .unwrap();
+    assert_eq!(explicit, loaded);
+    assert_eq!(progress.load(Ordering::Relaxed), raw_len);
+    assert_eq!(
+        explicit,
+        read_text_file_with_encoding(&path, TextEncoding::Utf8).unwrap()
+    );
+    assert_eq!(loaded, read_text_file(&path).unwrap());
+}
+
+#[test]
+fn cancellable_reads_report_the_same_errors_as_regular_reads() {
+    let dir = TempDir::new("cancellable-errors");
+    let cancel = AtomicBool::new(false);
+    let progress = AtomicU64::new(0);
+
+    let missing = dir.join("missing.txt");
+    assert_eq!(
+        read_text_file_cancellable(&missing, &cancel, &progress).unwrap_err(),
+        read_text_file(&missing).unwrap_err()
+    );
+    assert_eq!(
+        read_text_file_cancellable(dir.path(), &cancel, &progress).unwrap_err(),
+        ReadFileError::IsDirectory(dir.path().to_path_buf())
+    );
+
+    for (name, bytes) in [
+        ("binary.txt", b"hello\0world".as_slice()),
+        ("utf32.txt", b"\xFF\xFE\0\0H\0\0\0".as_slice()),
+        ("bad-utf8.txt", b"\xC3\x28".as_slice()),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        let expected = read_text_file(&path).unwrap_err();
+        let progress = AtomicU64::new(0);
+        let actual = read_text_file_cancellable(&path, &cancel, &progress).unwrap_err();
+        assert_eq!(actual, expected, "case {name}");
+        assert_eq!(
+            progress.load(Ordering::Relaxed),
+            bytes.len() as u64,
+            "progress reflects the raw bytes read before detection failed ({name})"
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes, "case {name} is untouched");
+    }
+
+    // Explicit encoding decode failures match too.
+    let odd = dir.join("odd.txt");
+    fs::write(&odd, b"\x00\xD8").unwrap();
+    let expected = read_text_file_with_encoding(&odd, TextEncoding::Utf16LeBom).unwrap_err();
+    let actual = read_text_file_with_encoding_cancellable(
+        &odd,
+        TextEncoding::Utf16LeBom,
+        &cancel,
+        &progress,
+    )
+    .unwrap_err();
+    assert_eq!(actual, expected);
+    assert!(matches!(actual, ReadFileError::DecodeFailed { .. }));
+}
+
+#[test]
+fn pre_cancelled_reads_return_cancelled_without_reading() {
+    let dir = TempDir::new("cancellable-pre");
+    let path = dir.join("notes.txt");
+    fs::write(&path, b"hello\n").unwrap();
+    let cancel = AtomicBool::new(true);
+    let progress = AtomicU64::new(0);
+    assert_eq!(
+        read_text_file_cancellable(&path, &cancel, &progress).unwrap_err(),
+        ReadFileError::Cancelled
+    );
+    assert_eq!(progress.load(Ordering::Relaxed), 0);
+
+    let cancel = AtomicBool::new(true);
+    let progress = AtomicU64::new(0);
+    assert_eq!(
+        read_text_file_with_encoding_cancellable(&path, TextEncoding::Utf8, &cancel, &progress)
+            .unwrap_err(),
+        ReadFileError::Cancelled
+    );
+    assert_eq!(progress.load(Ordering::Relaxed), 0);
+
+    // Cancellation is checked before any file access: even a missing path
+    // reports Cancelled instead of NotFound.
+    let missing = dir.join("missing.txt");
+    let cancel = AtomicBool::new(true);
+    let progress = AtomicU64::new(0);
+    assert_eq!(
+        read_text_file_cancellable(&missing, &cancel, &progress).unwrap_err(),
+        ReadFileError::Cancelled
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"hello\n");
+
+    let cancelled = ReadFileError::Cancelled;
+    assert!(cancelled.user_message().contains("cancelled"));
+    assert!(
+        !rustypad::i18n::read_error_message(rustypad::i18n::Language::Ru, &cancelled).is_empty()
+    );
 }
 
 #[test]

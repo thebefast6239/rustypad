@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
@@ -15,12 +17,13 @@ use crate::assets::Assets;
 #[cfg(windows)]
 use crate::cli::is_uninstall_invocation;
 use crate::cli::{StartupOptions, parse_startup_args};
-use crate::document::Document;
+use crate::document::{Document, has_very_long_line, is_large_doc_len};
 use crate::encodings::{DetectionCandidate, TextEncoding};
 use crate::file_dialog;
 use crate::file_io::{
-    ConflictKind, LoadedFile, ReadFileError, SaveError, SaveExpectation, normalize_newlines,
-    read_text_file, read_text_file_with_encoding, same_file_path, write_text_file,
+    ConflictKind, LoadedFile, MAX_FILE_SIZE, ReadFileError, SaveError, SaveExpectation,
+    normalize_newlines, read_text_file, read_text_file_cancellable, read_text_file_with_encoding,
+    read_text_file_with_encoding_cancellable, same_file_path, write_text_file,
 };
 use crate::i18n::{self, Key, Language};
 use crate::look::{self, LookColor, LookEvent, LookWatcher};
@@ -47,6 +50,38 @@ const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 const LOOK_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const RECOVERY_DEBOUNCE: Duration = Duration::from_millis(900);
 const RECOVERY_MAX_INTERVAL: Duration = Duration::from_millis(2000);
+/// Files larger than this (and within [`MAX_FILE_SIZE`]) are opened through a
+/// loading placeholder tab while a worker thread reads, detects and decodes
+/// them. Smaller files keep the synchronous open path.
+const BACKGROUND_LOAD_THRESHOLD: u64 = 8 * 1024 * 1024;
+/// Tabs whose text exceeds this size write recovery snapshots on a background
+/// worker; smaller tabs keep the synchronous timer path. Pre-prompt flushes
+/// stay synchronous for every size.
+const RECOVERY_BACKGROUND_THRESHOLD: usize = 2 * 1024 * 1024;
+/// How often the foreground task of a background load refreshes the progress
+/// display and checks whether the worker has finished.
+const LOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
+
+/// Whether a file of `size` bytes opens through the background loading tab.
+/// Files above [`MAX_FILE_SIZE`] are left to the synchronous read path so the
+/// ordinary too-large refusal appears immediately without a placeholder flash.
+fn should_background_load(size: u64) -> bool {
+    size > BACKGROUND_LOAD_THRESHOLD && size <= MAX_FILE_SIZE
+}
+
+/// Whether a tab with `text_len` bytes of text writes recovery snapshots on a
+/// background worker instead of synchronously.
+fn recovery_write_is_background(text_len: usize) -> bool {
+    text_len > RECOVERY_BACKGROUND_THRESHOLD
+}
+
+/// Recovers a poisoned mutex instead of panicking. The guarded values are
+/// short-lived I/O serialization and plain state, not invariant-bearing data.
+fn lock_ignore_poison<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 actions!(
     rustypad,
@@ -340,6 +375,23 @@ struct RecoveryState {
     max_armed: bool,
     write_failed: bool,
     cleanup_failed: bool,
+    /// Version of the tab's text for recovery writes. Incremented on every
+    /// change, on clear/restore and on a synchronous snapshot write, so an
+    /// in-flight background write can tell whether newer edits happened.
+    text_seq: u64,
+    /// Bumped on clear, restore/handoff and synchronous writes. A background
+    /// worker checks it after acquiring the write lock and skips writing when
+    /// the generation changed, so a stale snapshot can never overwrite or
+    /// resurrect a newer/cleared one.
+    generation: Arc<AtomicU64>,
+    /// Whether a background snapshot write is currently in flight for this tab.
+    write_in_flight: bool,
+    /// The `text_seq` captured by the in-flight background write.
+    in_flight_seq: u64,
+    /// Deterministic snapshot path of the in-flight background write. Kept on
+    /// the tab so a clear/close can remove a just-written stale file even
+    /// before the completion callback runs.
+    in_flight_path: Option<PathBuf>,
 }
 
 impl RecoveryState {
@@ -354,8 +406,42 @@ impl RecoveryState {
             max_armed: false,
             write_failed: false,
             cleanup_failed: false,
+            text_seq: 0,
+            generation: Arc::new(AtomicU64::new(0)),
+            write_in_flight: false,
+            in_flight_seq: 0,
+            in_flight_path: None,
         }
     }
+}
+
+/// A file being read for a placeholder tab in the background.
+struct TabLoad {
+    request_id: u64,
+    /// Absolute path being opened; shown in the tab label, title bar, status
+    /// bar and error labels while the document itself does not exist yet.
+    path: PathBuf,
+    /// Raw size reported by file metadata (bytes). Progress is the number of
+    /// raw bytes read so far.
+    total: u64,
+    progress: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    /// Set once the user clicked Cancel; the tab is removed when the worker
+    /// reports that it stopped.
+    cancelling: bool,
+    /// Whether the placeholder reused an existing pristine untitled tab; such
+    /// a placeholder reverts to pristine instead of being removed on failure
+    /// or cancellation.
+    reused_pristine: bool,
+}
+
+/// Result of the background worker for a large-document recovery snapshot.
+enum BackgroundRecoveryWrite {
+    /// A newer synchronous write or clear bumped the generation before the
+    /// worker acquired the lock; nothing was written.
+    Skipped,
+    /// The atomic snapshot write was attempted.
+    Written(std::io::Result<PathBuf>),
 }
 
 /// One open document tab. The editor entity stays alive (and preserves its
@@ -367,6 +453,19 @@ struct Tab {
     document: Document,
     modified: bool,
     recovery: RecoveryState,
+    /// Present while a large file is loading into this placeholder tab.
+    load: Option<TabLoad>,
+    /// Large-document modified mode: the document is over
+    /// [`crate::document::LARGE_DOC_THRESHOLD`], keeps no saved-text copy and
+    /// counts any edit as modified until the next save or load.
+    large_doc: bool,
+    /// The text contains a line longer than
+    /// [`crate::document::LONG_LINE_BYTES`], so word wrap is forced off for
+    /// this tab as a performance guard.
+    wrap_forced_off: bool,
+    /// Word wrap last applied to the editor state; avoids re-laying out a tab
+    /// when the effective value did not change.
+    soft_wrap: bool,
     /// Keeps the per-tab editor subscriptions alive while the tab exists;
     /// dropping the tab drops them and releases the editor entity.
     _subscriptions: Vec<Subscription>,
@@ -391,6 +490,14 @@ pub struct Editor {
     tabs: Vec<Tab>,
     active: TabId,
     next_tab_id: u64,
+    next_load_request: u64,
+    /// Serializes every recovery snapshot write/removal (synchronous paths and
+    /// background workers of all tabs) so temporary files and final renames
+    /// cannot interleave or leave an older snapshot newest.
+    recovery_write_lock: Arc<Mutex<()>>,
+    /// Set once the window is actually closing; stops background completions
+    /// from continuing the open queue or updating a dying view.
+    closing: bool,
     tab_scroll_start: usize,
     dialog: Option<Dialog>,
     open_queue: VecDeque<PathBuf>,
@@ -436,6 +543,16 @@ fn tab_title(language: Language, path: Option<&Path>, untitled_ordinal: Option<u
             }
         }
     }
+}
+
+/// The path a tab currently represents for titles and duplicate detection:
+/// the file being loaded while a background-load placeholder is shown,
+/// otherwise the document's path.
+fn tab_effective_path(tab: &Tab) -> Option<&Path> {
+    tab.load
+        .as_ref()
+        .map(|load| load.path.as_path())
+        .or(tab.document.path.as_deref())
 }
 
 /// 1-based ordinal of the untitled tab at `index` among all untitled tabs
@@ -494,6 +611,9 @@ impl Editor {
             tabs: Vec::new(),
             active: TabId(0),
             next_tab_id: 0,
+            next_load_request: 0,
+            recovery_write_lock: Arc::new(Mutex::new(())),
+            closing: false,
             tab_scroll_start: 0,
             dialog: None,
             open_queue: VecDeque::new(),
@@ -744,17 +864,25 @@ impl Editor {
     }
 
     fn tab_display_name(&self, tab: &Tab) -> String {
-        let paths: Vec<Option<&Path>> = self
-            .tabs
-            .iter()
-            .map(|candidate| candidate.document.path.as_deref())
-            .collect();
+        let paths: Vec<Option<&Path>> = self.tabs.iter().map(tab_effective_path).collect();
         let ordinal = self
             .tabs
             .iter()
             .position(|candidate| candidate.id == tab.id)
             .and_then(|index| untitled_ordinal(&paths, index));
-        tab_title(self.language, tab.document.path.as_deref(), ordinal)
+        tab_title(self.language, tab_effective_path(tab), ordinal)
+    }
+
+    fn any_load_in_flight(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.load.is_some())
+    }
+
+    fn cancel_all_loads(&mut self) {
+        for tab in &self.tabs {
+            if let Some(load) = &tab.load {
+                load.cancel.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     fn active_display_name(&self) -> String {
@@ -766,14 +894,20 @@ impl Editor {
 
     /// Whether the active tab is an untouched untitled document that a new
     /// open request (or recovered document) may reuse without losing anything.
+    /// A loading placeholder tab is never pristine.
     fn active_is_pristine(&self, cx: &App) -> bool {
         let Some(tab) = self.active_tab() else {
             return false;
         };
-        let text_empty = tab.editor.read(cx).value().is_empty();
+        if tab.load.is_some() {
+            return false;
+        }
+        // `text().len()` is O(1) and avoids materializing a large document.
+        let text_empty = tab.editor.read(cx).text().len() == 0;
         let has_recovery = tab.recovery.session_path.is_some()
             || tab.recovery.pending_source.is_some()
-            || tab.recovery.dirty;
+            || tab.recovery.dirty
+            || tab.recovery.write_in_flight;
         workspace::is_pristine_untitled(
             tab.document.path.is_some(),
             tab.document.disk.is_some(),
@@ -783,9 +917,24 @@ impl Editor {
         )
     }
 
+    /// Materializes the tab's text once with an exact-size allocation (the
+    /// editor's `value()` would build an intermediate `SharedString`).
     fn tab_text(&self, tab_id: TabId, cx: &App) -> String {
+        self.tab(tab_id).map_or_else(String::new, |tab| {
+            let state = tab.editor.read(cx);
+            let rope = state.text();
+            let mut text = String::with_capacity(rope.len());
+            for chunk in rope.chunks() {
+                text.push_str(chunk);
+            }
+            text
+        })
+    }
+
+    /// Length of the tab's text in bytes without copying it.
+    fn tab_text_len(&self, tab_id: TabId, cx: &App) -> usize {
         self.tab(tab_id)
-            .map_or_else(String::new, |tab| tab.editor.read(cx).value().to_string())
+            .map_or(0, |tab| tab.editor.read(cx).text().len())
     }
 
     fn set_tab_text(
@@ -836,6 +985,10 @@ impl Editor {
             document: Document::untitled(),
             modified: false,
             recovery: RecoveryState::new(),
+            load: None,
+            large_doc: false,
+            wrap_forced_off: false,
+            soft_wrap: wrap,
             _subscriptions: subscriptions,
         });
         id
@@ -848,17 +1001,41 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = state.read(cx).value().to_string();
+        if self.tab(tab_id).is_none() {
+            return;
+        }
+        // A loading placeholder never has an editable document; any stray
+        // event for its hidden editor must not mark it modified or snapshot it.
+        if self.tab(tab_id).is_some_and(|tab| tab.load.is_some()) {
+            return;
+        }
         let is_active = self.active == tab_id;
-        let modified = if is_active {
-            match self.active_tab_mut() {
+        let text_len = state.read(cx).text().len();
+        if let Some(tab) = self.tab_mut(tab_id) {
+            tab.recovery.text_seq = tab.recovery.text_seq.wrapping_add(1);
+        }
+        let large_mode =
+            self.tab(tab_id).is_some_and(|tab| tab.large_doc) || is_large_doc_len(text_len);
+        let modified = if large_mode {
+            // Large-document modified mode: any edit keeps the document
+            // modified until the next save or load. Undoing back to the loaded
+            // text still counts as modified. The saved-text copy is not
+            // retained, so no full copy or comparison happens per keystroke.
+            match self.tab_mut(tab_id) {
                 Some(tab) => {
-                    tab.modified = tab.document.is_modified(&text);
-                    tab.modified
+                    if !tab.large_doc {
+                        tab.large_doc = true;
+                        // Drop the saved copy and its allocation; exact
+                        // comparison is not used in this mode.
+                        tab.document.saved_text = String::new();
+                    }
+                    tab.modified = true;
+                    true
                 }
                 None => return,
             }
         } else {
+            let text = state.read(cx).value().to_string();
             match self.tab_mut(tab_id) {
                 Some(tab) => {
                     tab.modified = tab.document.is_modified(&text);
@@ -929,6 +1106,85 @@ impl Editor {
         self.activate_tab(id, window, cx);
     }
 
+    /// Applies the effective word wrap to one tab: the global setting, except
+    /// that documents with a very long line stay unwrapped as a performance
+    /// guard (see [`crate::document::LONG_LINE_BYTES`]). The guard is evaluated on
+    /// load, reload, recovery restore and save; the global Word Wrap toggle
+    /// never turns wrapping back on for such a tab. Wrapping is view-only, so
+    /// the document text is never changed.
+    fn sync_tab_soft_wrap(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tab_index(tab_id) else {
+            return;
+        };
+        let desired = self.settings.word_wrap && !self.tabs[index].wrap_forced_off;
+        if self.tabs[index].soft_wrap == desired {
+            return;
+        }
+        self.tabs[index].soft_wrap = desired;
+        let editor = self.tabs[index].editor.clone();
+        editor.update(cx, |state, cx| state.set_soft_wrap(desired, window, cx));
+    }
+
+    fn sync_all_soft_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            self.sync_tab_soft_wrap(id, window, cx);
+        }
+    }
+
+    /// Installs `document` and `text` into a tab, resetting modification and
+    /// the per-document large/long-line flags, clearing any loading state and
+    /// applying the effective word wrap. Callers handle recovery cleanup,
+    /// activation and focus.
+    fn apply_loaded_to_tab(
+        &mut self,
+        tab_id: TabId,
+        document: Document,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let large_doc = is_large_doc_len(text.len());
+        let wrap_forced_off = has_very_long_line(text);
+        let Some(tab) = self.tab_mut(tab_id) else {
+            return;
+        };
+        tab.document = document;
+        tab.modified = false;
+        tab.large_doc = large_doc;
+        tab.wrap_forced_off = wrap_forced_off;
+        tab.load = None;
+        // Apply the wrap mode before installing the text so the new document
+        // is never laid out with the previous document's wrap setting.
+        self.sync_tab_soft_wrap(tab_id, window, cx);
+        self.set_tab_text(tab_id, text, window, cx);
+    }
+
+    /// Builds document metadata for a loaded file. Large documents do not keep
+    /// a duplicate saved-text copy; their modified state is tracked without
+    /// exact comparison until the next save or load.
+    fn document_from_loaded(absolute: PathBuf, loaded: LoadedFile) -> (Document, String) {
+        let LoadedFile {
+            text,
+            encoding,
+            line_ending,
+            fingerprint,
+        } = loaded;
+        let large_doc = is_large_doc_len(text.len());
+        let document = Document {
+            path: Some(absolute),
+            encoding,
+            line_ending,
+            saved_text: if large_doc {
+                String::new()
+            } else {
+                text.clone()
+            },
+            disk: Some(fingerprint),
+        };
+        (document, text)
+    }
+
     fn install_loaded_document(
         &mut self,
         absolute: PathBuf,
@@ -937,8 +1193,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let document = Document::from_loaded(absolute, loaded);
-        let text = document.saved_text.clone();
+        let (document, text) = Self::document_from_loaded(absolute, loaded);
         let target = if reuse_pristine {
             let id = self.active;
             self.clear_recovery_sync(id);
@@ -946,11 +1201,7 @@ impl Editor {
         } else {
             self.create_tab(window, cx)
         };
-        if let Some(tab) = self.tab_mut(target) {
-            tab.document = document;
-            tab.modified = false;
-        }
-        self.set_tab_text(target, &text, window, cx);
+        self.apply_loaded_to_tab(target, document, &text, window, cx);
         if reuse_pristine {
             self.ensure_active_tab_visible(window);
             self.sync_window_title(window);
@@ -959,6 +1210,291 @@ impl Editor {
         } else {
             self.activate_tab(target, window, cx);
         }
+    }
+
+    /// Starts reading a large file into a placeholder tab on a background
+    /// worker. The worker uses the cancellable reader (progress counter and
+    /// cancel flag); a foreground task ticks for the progress UI and applies
+    /// the result when the worker finishes.
+    fn start_background_load(
+        &mut self,
+        absolute: PathBuf,
+        total: u64,
+        reuse_pristine: bool,
+        encoding: Option<TextEncoding>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_id = if reuse_pristine {
+            self.active
+        } else {
+            self.create_tab(window, cx)
+        };
+        if self.tab(tab_id).is_none() {
+            return;
+        }
+        self.next_load_request = self.next_load_request.wrapping_add(1);
+        let request_id = self.next_load_request;
+        let progress = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let slot: Arc<Mutex<Option<Result<LoadedFile, ReadFileError>>>> =
+            Arc::new(Mutex::new(None));
+        if let Some(tab) = self.tab_mut(tab_id) {
+            tab.load = Some(TabLoad {
+                request_id,
+                path: absolute.clone(),
+                total,
+                progress: progress.clone(),
+                cancel: cancel.clone(),
+                cancelling: false,
+                reused_pristine: reuse_pristine,
+            });
+        }
+        self.open_menu = None;
+        if reuse_pristine {
+            self.sync_window_title(window);
+            self.ensure_active_tab_visible(window);
+            self.refocus_editor(window, cx);
+        } else {
+            self.activate_tab(tab_id, window, cx);
+        }
+        cx.notify();
+
+        let worker_path = absolute;
+        let worker_cancel = cancel.clone();
+        let worker_progress = progress.clone();
+        let worker_slot = slot.clone();
+        cx.background_spawn(async move {
+            let result = match encoding {
+                Some(encoding) => read_text_file_with_encoding_cancellable(
+                    &worker_path,
+                    encoding,
+                    &worker_cancel,
+                    &worker_progress,
+                ),
+                None => read_text_file_cancellable(&worker_path, &worker_cancel, &worker_progress),
+            };
+            *lock_ignore_poison(&worker_slot) = Some(result);
+        })
+        .detach();
+
+        let tick_slot = slot;
+        let tick_cancel = cancel;
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOAD_PROGRESS_INTERVAL).await;
+                let outcome = this.update_in(cx, |this, window, cx| {
+                    this.poll_background_load(
+                        tab_id,
+                        request_id,
+                        &tick_slot,
+                        &tick_cancel,
+                        window,
+                        cx,
+                    )
+                });
+                match outcome {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(_) => {
+                        tick_cancel.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Runs on each UI tick while a background load is in flight. Returns
+    /// `true` when the polling task should stop (result applied, tab closed or
+    /// window closing).
+    fn poll_background_load(
+        &mut self,
+        tab_id: TabId,
+        request_id: u64,
+        slot: &Arc<Mutex<Option<Result<LoadedFile, ReadFileError>>>>,
+        cancel: &Arc<AtomicBool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.closing {
+            cancel.store(true, Ordering::Relaxed);
+            return true;
+        }
+        let matches = self
+            .tab(tab_id)
+            .and_then(|tab| tab.load.as_ref())
+            .is_some_and(|load| load.request_id == request_id);
+        if !matches {
+            // The placeholder tab was closed (or replaced) while the worker
+            // was still running. Stop the worker and let the open queue go on.
+            cancel.store(true, Ordering::Relaxed);
+            self.continue_open_queue_after_load(window, cx);
+            return true;
+        }
+        // A modal dialog or the native file picker is open. Keep a ready
+        // result in the shared slot and keep polling without touching document
+        // state or dialogs; the first tick after it closes finishes the load.
+        if self.dialog.is_some() || self.picker_busy {
+            return false;
+        }
+        let result = { lock_ignore_poison(slot).take() };
+        match result {
+            None => {
+                // Repaint progress for the loading panel.
+                cx.notify();
+                false
+            }
+            Some(result) => {
+                self.finish_background_load(tab_id, request_id, result, window, cx);
+                true
+            }
+        }
+    }
+
+    fn continue_open_queue_after_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.closing && self.open_batch.is_some() && self.dialog.is_none() && !self.picker_busy
+        {
+            self.process_open_queue(window, cx);
+        }
+    }
+
+    /// Turns a loading placeholder back into a pristine untitled tab (when it
+    /// reused one) or removes it and activates a neighbour, then refreshes the
+    /// title/status/focus. Used when a background load fails or is cancelled.
+    fn discard_load_placeholder(
+        &mut self,
+        tab_id: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(reused) = self
+            .tab(tab_id)
+            .and_then(|tab| tab.load.as_ref())
+            .map(|load| load.reused_pristine)
+        else {
+            return;
+        };
+        if reused {
+            if let Some(tab) = self.tab_mut(tab_id) {
+                tab.load = None;
+            }
+            self.ensure_active_tab_visible(window);
+            self.sync_window_title(window);
+            if self.active == tab_id {
+                self.refocus_editor(window, cx);
+            }
+            cx.notify();
+        } else {
+            self.remove_tab_with_cleanup(tab_id);
+            if self.tabs.is_empty() {
+                // Defensive: a window always keeps at least one tab.
+                let id = self.create_tab(window, cx);
+                self.active = id;
+            }
+            self.ensure_active_tab_visible(window);
+            self.sync_window_title(window);
+            self.refocus_editor(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Applies the result of a finished background load to its placeholder
+    /// tab, or cleans the placeholder up and records/opens the error.
+    fn finish_background_load(
+        &mut self,
+        tab_id: TabId,
+        request_id: u64,
+        result: Result<LoadedFile, ReadFileError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((path, cancelled)) = self
+            .tab(tab_id)
+            .and_then(|tab| tab.load.as_ref())
+            .filter(|load| load.request_id == request_id)
+            .map(|load| {
+                (
+                    load.path.clone(),
+                    load.cancelling || load.cancel.load(Ordering::Relaxed),
+                )
+            })
+        else {
+            self.continue_open_queue_after_load(window, cx);
+            return;
+        };
+        // A Cancel click wins even if the worker finished around the same
+        // time: no document is installed, no error/chooser dialog is shown.
+        if cancelled {
+            self.discard_load_placeholder(tab_id, window, cx);
+            self.process_open_queue(window, cx);
+            return;
+        }
+        match result {
+            Ok(loaded) => {
+                if let Some(batch) = self.open_batch.as_mut() {
+                    batch.opened_any = true;
+                }
+                let reuse_pristine = self
+                    .tab(tab_id)
+                    .and_then(|tab| tab.load.as_ref())
+                    .is_some_and(|load| load.reused_pristine);
+                if reuse_pristine {
+                    self.clear_recovery_sync(tab_id);
+                }
+                let (document, text) = Self::document_from_loaded(path, loaded);
+                self.apply_loaded_to_tab(tab_id, document, &text, window, cx);
+                if self.active == tab_id {
+                    self.ensure_active_tab_visible(window);
+                    self.sync_window_title(window);
+                    self.refocus_editor(window, cx);
+                }
+                cx.notify();
+                self.process_open_queue(window, cx);
+            }
+            Err(ReadFileError::EncodingChoice {
+                path: choice_path,
+                candidates,
+            }) => {
+                self.discard_load_placeholder(tab_id, window, cx);
+                self.open_dialog(
+                    Dialog::AmbiguousEncoding {
+                        path: choice_path,
+                        candidates,
+                        selected: None,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            Err(ReadFileError::Cancelled) => {
+                self.discard_load_placeholder(tab_id, window, cx);
+                self.process_open_queue(window, cx);
+            }
+            Err(error) => {
+                self.discard_load_placeholder(tab_id, window, cx);
+                if let Some(batch) = self.open_batch.as_mut() {
+                    batch.errors.push((error_file_label(&path), error));
+                }
+                self.process_open_queue(window, cx);
+            }
+        }
+    }
+
+    fn cancel_active_load(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let Some(load) = tab.load.as_mut() else {
+            return;
+        };
+        if load.cancelling {
+            return;
+        }
+        load.cancelling = true;
+        load.cancel.store(true, Ordering::Relaxed);
+        cx.notify();
     }
 
     /// Queues each path to open one after another. Files already open simply
@@ -976,6 +1512,10 @@ impl Editor {
     ) {
         if self.open_batch.is_some() {
             self.open_queue.extend(paths.iter().cloned());
+            // Resume a batch that was paused only by a picker/dialog which is
+            // now gone; `process_open_queue` returns immediately while a dialog,
+            // picker or background load is still active.
+            self.process_open_queue(window, cx);
             return;
         }
         self.open_queue.extend(paths.iter().cloned());
@@ -990,11 +1530,11 @@ impl Editor {
     /// Opens queued paths in order until the queue is empty or a file needs an
     /// explicit encoding choice. Never re-enters while a dialog is open.
     fn process_open_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_batch.is_none() {
+        if self.open_batch.is_none() || self.closing {
             return;
         }
         loop {
-            if self.dialog.is_some() || self.picker_busy {
+            if self.dialog.is_some() || self.picker_busy || self.any_load_in_flight() {
                 return;
             }
             let Some(path) = self.open_queue.pop_front() else {
@@ -1002,10 +1542,7 @@ impl Editor {
             };
             let absolute = std::path::absolute(&path).unwrap_or(path);
             let existing_index = self.tabs.iter().position(|tab| {
-                tab.document
-                    .path
-                    .as_deref()
-                    .is_some_and(|open| same_file_path(open, &absolute))
+                tab_effective_path(tab).is_some_and(|open| same_file_path(open, &absolute))
             });
             let reuse_pristine = match workspace::decide_open(
                 existing_index,
@@ -1025,6 +1562,15 @@ impl Editor {
                 OpenDecision::ReusePristine(_) => true,
                 OpenDecision::NewTab => false,
             };
+            // Large files within the size limit load on a worker thread in a
+            // placeholder tab; the queue pauses until that load finishes.
+            let background = std::fs::metadata(&absolute)
+                .ok()
+                .filter(|meta| meta.is_file() && should_background_load(meta.len()));
+            if let Some(meta) = background {
+                self.start_background_load(absolute, meta.len(), reuse_pristine, None, window, cx);
+                return;
+            }
             match read_text_file(&absolute) {
                 Ok(loaded) => {
                     if let Some(batch) = self.open_batch.as_mut() {
@@ -1102,6 +1648,23 @@ impl Editor {
             errors: Vec::new(),
             opened_any: false,
         });
+        // A large legacy file chosen explicitly also loads on the background
+        // worker so decoding and line-ending normalization do not block the UI.
+        let background = std::fs::metadata(&path)
+            .ok()
+            .filter(|meta| meta.is_file() && should_background_load(meta.len()));
+        if let Some(meta) = background {
+            self.open_batch = Some(batch);
+            self.start_background_load(
+                path,
+                meta.len(),
+                reuse_pristine,
+                Some(encoding),
+                window,
+                cx,
+            );
+            return;
+        }
         match read_text_file_with_encoding(&path, encoding) {
             Ok(loaded) => {
                 batch.opened_any = true;
@@ -1228,15 +1791,237 @@ impl Editor {
     }
 
     /// Writes the tab's snapshot atomically without forcing it to disk; used
-    /// by the debounce timers.
+    /// by the debounce timers. Small tabs keep the synchronous path; tabs whose
+    /// text exceeds [`RECOVERY_BACKGROUND_THRESHOLD`] write on a background
+    /// worker (one write in flight per tab, coalescing further requests).
     fn write_recovery_now(&mut self, tab_id: TabId, cx: &mut Context<Self>) -> bool {
-        self.write_recovery_snapshot(tab_id, false, cx)
+        let text_len = self.tab_text_len(tab_id, cx);
+        if recovery_write_is_background(text_len) {
+            self.start_background_recovery_write(tab_id, cx)
+        } else {
+            self.write_recovery_snapshot(tab_id, false, cx)
+        }
     }
 
     /// Writes the tab's snapshot atomically with `sync_all`; used before any
-    /// unsaved-changes prompt is shown.
+    /// unsaved-changes prompt is shown. Always synchronous for every size so
+    /// the prompt cannot appear before a durable snapshot exists.
     fn write_recovery_now_synced(&mut self, tab_id: TabId, cx: &mut Context<Self>) -> bool {
         self.write_recovery_snapshot(tab_id, true, cx)
+    }
+
+    /// Serializes a large document's snapshot on a background worker.
+    ///
+    /// The text is captured on the UI thread (the only copy that cannot be
+    /// moved off it), then JSON serialization and the atomic file write run on
+    /// the worker under the shared recovery write lock. The worker checks the
+    /// tab's generation after acquiring the lock and skips writing when a
+    /// synchronous write, restore or clear happened first, so a stale
+    /// background snapshot can never overwrite or resurrect a newer/cleared
+    /// one.
+    fn start_background_recovery_write(&mut self, tab_id: TabId, cx: &mut Context<Self>) -> bool {
+        let Some(dir) = self.recovery_dir.clone() else {
+            return true;
+        };
+        let Some(tab) = self.tab(tab_id) else {
+            return false;
+        };
+        if tab.recovery.write_in_flight {
+            // Coalesce: the in-flight completion re-arms the recovery timers
+            // when the document is still dirty and modified.
+            return true;
+        }
+        let text = self.tab_text(tab_id, cx);
+        let Some(record) = self.recovery_record(tab_id, text) else {
+            self.clear_recovery_sync(tab_id);
+            return true;
+        };
+        // `write_record` returns this same deterministic path (pid + stamp).
+        let snapshot_path = record.path_in(&dir);
+        let (seq, generation, captured_generation) = match self.tab_mut(tab_id) {
+            Some(tab) => {
+                let seq = tab.recovery.text_seq;
+                tab.recovery.write_in_flight = true;
+                tab.recovery.in_flight_seq = seq;
+                tab.recovery.in_flight_path = Some(snapshot_path);
+                let generation = tab.recovery.generation.clone();
+                let captured = generation.load(Ordering::SeqCst);
+                (seq, generation, captured)
+            }
+            None => return false,
+        };
+        let lock = self.recovery_write_lock.clone();
+        let write_dir = dir;
+        let job = cx.background_spawn(async move {
+            let _guard = lock_ignore_poison(&lock);
+            if generation.load(Ordering::SeqCst) != captured_generation {
+                return BackgroundRecoveryWrite::Skipped;
+            }
+            BackgroundRecoveryWrite::Written(recovery::write_record(&write_dir, &record))
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.finish_background_recovery_write(
+                    tab_id,
+                    seq,
+                    captured_generation,
+                    outcome,
+                    cx,
+                );
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// Removes a snapshot left behind by an obsolete background write. Runs
+    /// under the shared write lock; failures stay tracked in the orphan list
+    /// for retry and the status-bar cleanup warning.
+    fn remove_stale_background_snapshot(&mut self, path: PathBuf) {
+        let lock = self.recovery_write_lock.clone();
+        let _guard = lock_ignore_poison(&lock);
+        if recovery::remove_record(&path).is_err() && !self.orphan_snapshot_paths.contains(&path) {
+            self.orphan_snapshot_paths.push(path);
+        }
+    }
+
+    /// Handles a finished background snapshot write on the UI thread.
+    ///
+    /// A stale completion (generation changed) never updates the tab's
+    /// `session_path` or cleanup flags. If the worker wrote a file, the file is
+    /// kept when the tab still exists and either is still modified (it may be
+    /// the only fallback snapshot after a failed synchronous write) or the
+    /// tab's current session path already owns that path (a newer snapshot was
+    /// written there); otherwise it is removed best-effort so a cleared/closed
+    /// tab cannot resurrect a snapshot. A current completion claims ownership
+    /// of the path (dropping any stale orphan entry for it), clears `dirty`
+    /// only when no newer edit happened while the write was in flight, and
+    /// cleans up a pending handoff source. When any completion (success, stale
+    /// or skipped) leaves the tab modified and dirty, the normal recovery
+    /// debounce/watchdog timers are re-armed instead of writing again
+    /// immediately, keeping background writes on the normal recovery cadence.
+    /// A failed write leaves the document dirty and reports `write_failed`
+    /// without retrying immediately.
+    fn finish_background_recovery_write(
+        &mut self,
+        tab_id: TabId,
+        seq: u64,
+        captured_generation: u64,
+        outcome: BackgroundRecoveryWrite,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.recovery_flags(tab_id);
+        if self.tab(tab_id).is_none() {
+            if let BackgroundRecoveryWrite::Written(Ok(path)) = outcome {
+                self.remove_stale_background_snapshot(path);
+            }
+            if self.recovery_flags(tab_id) != before {
+                cx.notify();
+            }
+            return;
+        }
+        let stale = self.tab(tab_id).is_some_and(|tab| {
+            tab.recovery.generation.load(Ordering::SeqCst) != captured_generation
+        });
+        if let Some(tab) = self.tab_mut(tab_id)
+            && tab.recovery.write_in_flight
+            && tab.recovery.in_flight_seq == seq
+        {
+            tab.recovery.write_in_flight = false;
+            tab.recovery.in_flight_path = None;
+        }
+        let mut rearm = false;
+        if stale {
+            if let BackgroundRecoveryWrite::Written(Ok(path)) = outcome {
+                let tab_exists = self.tab(tab_id).is_some();
+                let tab_modified = self.tab(tab_id).is_some_and(|tab| tab.modified);
+                let owns_path = self
+                    .tab(tab_id)
+                    .and_then(|tab| tab.recovery.session_path.as_deref())
+                    == Some(path.as_path());
+                if workspace::stale_snapshot_should_be_kept(tab_exists, tab_modified, owns_path) {
+                    // The live tab relies on this file now; an old orphan
+                    // entry for the same deterministic path must not delete it.
+                    self.orphan_snapshot_paths.retain(|orphan| orphan != &path);
+                    // Record ownership so a later save, discard or close clears
+                    // this fallback snapshot instead of leaving it for the next
+                    // launch. The document stays dirty, so a flushed prompt
+                    // still rewrites it before asking.
+                    if !owns_path && let Some(tab) = self.tab_mut(tab_id) {
+                        tab.recovery.session_path = Some(path);
+                    }
+                } else {
+                    self.remove_stale_background_snapshot(path);
+                }
+            }
+            rearm = true;
+        } else {
+            match outcome {
+                BackgroundRecoveryWrite::Skipped => {
+                    rearm = true;
+                }
+                BackgroundRecoveryWrite::Written(Ok(path)) => {
+                    // Claiming the path for the live tab drops any stale orphan
+                    // entry that could otherwise delete the freshly written file.
+                    self.orphan_snapshot_paths.retain(|orphan| orphan != &path);
+                    let pending = match self.tab_mut(tab_id) {
+                        Some(tab) => {
+                            tab.recovery.session_path = Some(path);
+                            if tab.recovery.text_seq == seq && tab.modified {
+                                tab.recovery.dirty = false;
+                            }
+                            tab.recovery.write_failed = false;
+                            tab.recovery.pending_source.clone()
+                        }
+                        None => return,
+                    };
+                    if let Some(source) = pending {
+                        let dir = self.recovery_dir.clone();
+                        let cleanup_failed = match dir.as_deref() {
+                            Some(dir) => {
+                                let lock = self.recovery_write_lock.clone();
+                                let _guard = lock_ignore_poison(&lock);
+                                recovery::remove_record_checked(dir, &source).is_err()
+                            }
+                            None => true,
+                        };
+                        if let Some(tab) = self.tab_mut(tab_id) {
+                            if cleanup_failed {
+                                tab.recovery.cleanup_failed = true;
+                            } else {
+                                tab.recovery.pending_source = None;
+                                tab.recovery.cleanup_failed = false;
+                            }
+                        }
+                    }
+                    self.retry_orphan_cleanup();
+                    rearm = true;
+                }
+                BackgroundRecoveryWrite::Written(Err(_)) => {
+                    if let Some(tab) = self.tab_mut(tab_id) {
+                        tab.recovery.dirty = true;
+                        tab.recovery.write_failed = true;
+                    }
+                }
+            }
+        }
+        if rearm {
+            let tab_exists = self.tab(tab_id).is_some();
+            let modified = self.tab(tab_id).is_some_and(|tab| tab.modified);
+            let dirty = self.tab(tab_id).is_some_and(|tab| tab.recovery.dirty);
+            let write_in_flight = self
+                .tab(tab_id)
+                .is_some_and(|tab| tab.recovery.write_in_flight);
+            if workspace::completion_should_rearm(tab_exists, modified, dirty, write_in_flight)
+                && self.recovery_dir.is_some()
+            {
+                self.schedule_recovery(tab_id, cx);
+            }
+        }
+        if self.recovery_flags(tab_id) != before {
+            cx.notify();
+        }
     }
 
     fn write_recovery_snapshot(
@@ -1270,12 +2055,24 @@ impl Editor {
             self.clear_recovery_sync(tab_id);
             return true;
         };
+        // Invalidate any in-flight background write for this tab and mark the
+        // snapshot as corresponding to the current text. The bump happens
+        // before waiting for the write lock: a background worker that has not
+        // yet acquired the lock skips when it sees the new generation, while a
+        // worker already holding the lock finishes first and this newer
+        // snapshot replaces its file afterwards.
+        if let Some(tab) = self.tab_mut(tab_id) {
+            tab.recovery.generation.fetch_add(1, Ordering::SeqCst);
+            tab.recovery.text_seq = tab.recovery.text_seq.wrapping_add(1);
+        }
+        let lock = self.recovery_write_lock.clone();
+        let guard = lock_ignore_poison(&lock);
         let result = if synced {
             recovery::write_record_synced(&dir, &record)
         } else {
             recovery::write_record(&dir, &record)
         };
-        match result {
+        let written = match result {
             Ok(path) => {
                 let pending = match self.tab_mut(tab_id) {
                     Some(tab) => {
@@ -1301,7 +2098,6 @@ impl Editor {
                         }
                     }
                 }
-                self.retry_orphan_cleanup();
                 true
             }
             Err(_) => {
@@ -1314,7 +2110,12 @@ impl Editor {
                 }
                 false
             }
+        };
+        drop(guard);
+        if written {
+            self.retry_orphan_cleanup();
         }
+        written
     }
 
     /// Cancels pending recovery timers for the tab and synchronously flushes
@@ -1372,35 +2173,99 @@ impl Editor {
         };
         tab.recovery.dirty = false;
         tab.recovery.write_failed = false;
-        let mut cleanup_failed = false;
-        if let Some(path) = tab.recovery.session_path.take()
-            && recovery::remove_record(&path).is_err()
-        {
-            tab.recovery.session_path = Some(path);
-            cleanup_failed = true;
-        }
+        // Invalidate any in-flight background write before its generation
+        // check. A worker that already acquired the lock finishes first; the
+        // deterministic in-flight snapshot path is removed below under the
+        // same lock so its just-written file cannot survive this clear.
+        tab.recovery.generation.fetch_add(1, Ordering::SeqCst);
+        tab.recovery.text_seq = tab.recovery.text_seq.wrapping_add(1);
+        let session_path = tab.recovery.session_path.take();
+        let in_flight_path = tab.recovery.in_flight_path.take();
         let pending = tab.recovery.pending_source.clone();
-        if let Some(source) = pending {
-            match dir.as_deref() {
-                Some(dir) => match recovery::remove_record_checked(dir, &source) {
-                    Ok(_) => tab.recovery.pending_source = None,
-                    Err(_) => cleanup_failed = true,
-                },
-                None => cleanup_failed = true,
+        let mut cleanup_failed = false;
+        if session_path.is_some() || in_flight_path.is_some() || pending.is_some() {
+            let lock = self.recovery_write_lock.clone();
+            let _guard = lock_ignore_poison(&lock);
+            let mut paths: Vec<PathBuf> = Vec::new();
+            if let Some(path) = session_path {
+                paths.push(path);
+            }
+            if let Some(path) = in_flight_path
+                && !paths.contains(&path)
+            {
+                paths.push(path);
+            }
+            let mut failed_paths: Vec<PathBuf> = Vec::new();
+            for path in paths {
+                if recovery::remove_record(&path).is_err() {
+                    cleanup_failed = true;
+                    failed_paths.push(path);
+                }
+            }
+            if let Some(source) = pending {
+                match dir.as_deref() {
+                    Some(dir) => match recovery::remove_record_checked(dir, &source) {
+                        Ok(_) => {
+                            if let Some(tab) = self.tab_mut(tab_id) {
+                                tab.recovery.pending_source = None;
+                            }
+                        }
+                        Err(_) => cleanup_failed = true,
+                    },
+                    None => cleanup_failed = true,
+                }
+            }
+            if !failed_paths.is_empty() {
+                if let Some(tab) = self.tab_mut(tab_id) {
+                    tab.recovery.session_path = Some(failed_paths.remove(0));
+                }
+                for path in failed_paths {
+                    if !self.orphan_snapshot_paths.contains(&path) {
+                        self.orphan_snapshot_paths.push(path);
+                    }
+                }
             }
         }
-        tab.recovery.cleanup_failed = cleanup_failed;
+        if let Some(tab) = self.tab_mut(tab_id) {
+            tab.recovery.cleanup_failed = cleanup_failed;
+        }
         self.retry_orphan_cleanup();
     }
 
     /// Retries removal of snapshots whose cleanup previously failed, using
-    /// only exact single-record removal (never a folder-wide delete). Entries
-    /// whose removal succeeds or whose source is missing/changed are dropped
-    /// from the orphan lists; I/O failures stay tracked for later retries.
+    /// only exact single-record removal (never a folder-wide delete). An
+    /// orphan path that equals the current session or in-flight snapshot path
+    /// of any live tab belongs to that tab and is never deleted as an orphan;
+    /// such entries are dropped from the orphan list. Entries whose removal
+    /// succeeds or whose source is missing/changed are dropped from the orphan
+    /// lists; I/O failures stay tracked for later retries. File operations
+    /// hold the shared recovery write lock so they cannot interleave with
+    /// background snapshot writes.
     fn retry_orphan_cleanup(&mut self) {
         let Some(dir) = self.recovery_dir.clone() else {
             return;
         };
+        if self.orphan_snapshot_paths.is_empty() && self.orphan_sources.is_empty() {
+            return;
+        }
+        let live_paths: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .flat_map(|tab| {
+                [
+                    tab.recovery.session_path.clone(),
+                    tab.recovery.in_flight_path.clone(),
+                ]
+            })
+            .flatten()
+            .collect();
+        self.orphan_snapshot_paths
+            .retain(|path| !workspace::orphan_path_is_live(path, &live_paths));
+        if self.orphan_snapshot_paths.is_empty() && self.orphan_sources.is_empty() {
+            return;
+        }
+        let lock = self.recovery_write_lock.clone();
+        let _guard = lock_ignore_poison(&lock);
         self.orphan_snapshot_paths
             .retain(|path| recovery::remove_record(path).is_err());
         self.orphan_sources
@@ -1489,7 +2354,25 @@ impl Editor {
             record.line_ending,
             record.text.clone(),
         );
-        let handoff = match recovery::handoff_restore(&dir, &record, &new_record) {
+        // Handoff writes the new snapshot and removes the offered source, so
+        // it holds the shared recovery write lock like every other snapshot
+        // file operation. Bump the target tab's generation and clear its
+        // in-flight state under that lock before the handoff writes, so a
+        // latent background write for this tab either skips after the handoff
+        // or is overwritten by the handoff and can never win afterwards.
+        let handoff_result = {
+            let lock = self.recovery_write_lock.clone();
+            let _guard = lock_ignore_poison(&lock);
+            if let Some(tab) = self.tab_mut(target) {
+                tab.recovery.generation.fetch_add(1, Ordering::SeqCst);
+                tab.recovery.text_seq = tab.recovery.text_seq.wrapping_add(1);
+                tab.recovery.write_in_flight = false;
+                tab.recovery.in_flight_seq = 0;
+                tab.recovery.in_flight_path = None;
+            }
+            recovery::handoff_restore(&dir, &record, &new_record)
+        };
+        let handoff = match handoff_result {
             Ok(handoff) => handoff,
             Err(_) => {
                 if created_new {
@@ -1503,6 +2386,12 @@ impl Editor {
         self.cancel_recovery_timers(target);
         self.recovery_offered_error = None;
         let modified = !record.text.is_empty();
+        let large_doc = is_large_doc_len(record.text.len());
+        let wrap_forced_off = has_very_long_line(&record.text);
+        // The handoff snapshot path is now owned by this tab; drop any stale
+        // orphan entry for it so retry cleanup can never delete it.
+        self.orphan_snapshot_paths
+            .retain(|orphan| orphan != &handoff.new_path);
         if let Some(tab) = self.tab_mut(target) {
             tab.recovery.session_path = Some(handoff.new_path);
             tab.recovery.pending_source = if handoff.source_removed {
@@ -1519,11 +2408,19 @@ impl Editor {
                 path: None,
                 encoding: record.encoding,
                 line_ending: record.line_ending,
+                // Restored documents start with no saved text; large snapshots
+                // keep it empty as well so no second copy is stored.
                 saved_text: String::new(),
                 disk: None,
             };
             tab.modified = modified;
+            tab.large_doc = large_doc;
+            tab.wrap_forced_off = wrap_forced_off;
+            tab.load = None;
         }
+        // Apply the restored document's wrap mode before installing its text
+        // so the restored content is never laid out with the old wrap setting.
+        self.sync_tab_soft_wrap(target, window, cx);
         self.set_tab_text(target, &record.text, window, cx);
         self.active = target;
         self.dialog = None;
@@ -1546,9 +2443,14 @@ impl Editor {
         if !matches!(self.dialog, Some(Dialog::Recovered { .. })) {
             return;
         }
-        let removed = match self.recovery_dir.as_deref() {
-            Some(dir) => recovery::remove_record_checked(dir, &record),
-            None => Ok(false),
+        let removed = {
+            let dir = self.recovery_dir.clone();
+            let lock = self.recovery_write_lock.clone();
+            let _guard = lock_ignore_poison(&lock);
+            match dir.as_deref() {
+                Some(dir) => recovery::remove_record_checked(dir, &record),
+                None => Ok(false),
+            }
         };
         match removed {
             Ok(_) => {
@@ -1571,8 +2473,16 @@ impl Editor {
     }
 
     fn refocus_editor(&self, window: &mut Window, cx: &mut App) {
-        if let Some(tab) = self.tab(self.active) {
-            tab.editor.update(cx, |state, cx| state.focus(window, cx));
+        match self.tab(self.active) {
+            // A loading placeholder renders no editor; keep keyboard focus on
+            // the root so edit actions cannot reach the hidden engine.
+            Some(tab) if tab.load.is_some() => {
+                window.focus(&self.root_focus, cx);
+            }
+            Some(tab) => {
+                tab.editor.update(cx, |state, cx| state.focus(window, cx));
+            }
+            None => {}
         }
     }
 
@@ -1608,6 +2518,9 @@ impl Editor {
             }
             self.refocus_editor(window, cx);
             cx.notify();
+            // A dialog that was open while a background load finished pauses
+            // the open queue; resume it once the dialog is gone.
+            self.continue_open_queue_after_load(window, cx);
         }
     }
 
@@ -1665,6 +2578,9 @@ impl Editor {
                         }
                         Err(_) => this.show_file_dialog_error(window, cx),
                     }
+                    // A background load may have finished while the picker
+                    // was open; resume its queue if nothing else pauses it.
+                    this.continue_open_queue_after_load(window, cx);
                 });
             });
         })
@@ -1685,7 +2601,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker_busy || self.tab(tab_id).is_none() {
+        if self.picker_busy || self.tab(tab_id).is_none_or(|tab| tab.load.is_some()) {
             return;
         }
         let untitled_name = format!("{}.txt", i18n::text(self.language, Key::Untitled));
@@ -1725,6 +2641,9 @@ impl Editor {
                         }
                         Err(_) => this.show_file_dialog_error(window, cx),
                     }
+                    // A background load may have finished while the picker
+                    // was open; resume its queue if nothing else pauses it.
+                    this.continue_open_queue_after_load(window, cx);
                 });
             });
         })
@@ -1764,12 +2683,18 @@ impl Editor {
         if self.picker_busy {
             return;
         }
-        let Some(has_target) = self
-            .tab(tab_id)
-            .map(|tab| tab.document.path.is_some() && tab.document.disk.is_some())
-        else {
+        let Some((has_target, loading)) = self.tab(tab_id).map(|tab| {
+            (
+                tab.document.path.is_some() && tab.document.disk.is_some(),
+                tab.load.is_some(),
+            )
+        }) else {
             return;
         };
+        if loading {
+            // A file still loading has no document to save yet.
+            return;
+        }
         if has_target {
             self.save_current_path(tab_id, request, window, cx);
         } else {
@@ -1864,7 +2789,17 @@ impl Editor {
         };
         let encoding = request.encoding_override.unwrap_or(current_encoding);
         let text = self.tab_text(tab_id, cx);
-        let saved_text = normalize_newlines(&text).into_owned();
+        let large_doc = is_large_doc_len(text.len());
+        let saved_text = if large_doc {
+            // Large documents do not keep a second saved copy; modified state
+            // is tracked without exact comparison while `large_doc` is set.
+            String::new()
+        } else {
+            normalize_newlines(&text).into_owned()
+        };
+        // The long-line wrap guard is re-evaluated on save because edits may
+        // have created or removed a very long line since the last load.
+        let wrap_forced_off = has_very_long_line(&text);
         match write_text_file(&path, &text, line_ending, encoding, expectation) {
             Ok(fingerprint) => {
                 // The new encoding is recorded only after the bytes reached
@@ -1873,7 +2808,10 @@ impl Editor {
                     tab.document
                         .mark_saved(path, saved_text, encoding, fingerprint);
                     tab.modified = false;
+                    tab.large_doc = large_doc;
+                    tab.wrap_forced_off = wrap_forced_off;
                 }
+                self.sync_tab_soft_wrap(tab_id, window, cx);
                 self.dialog = None;
                 self.open_menu = None;
                 self.clear_recovery_sync(tab_id);
@@ -1909,6 +2847,7 @@ impl Editor {
                 self.sync_window_title(window);
                 self.refocus_editor(window, cx);
                 cx.notify();
+                self.continue_open_queue_after_load(window, cx);
             }
         }
     }
@@ -1974,6 +2913,26 @@ impl Editor {
         }
     }
 
+    /// Replaces an existing tab's document from a fresh load (reload or
+    /// reopen with encoding). Resets modification, updates the large-document
+    /// and long-line flags, clears recovery and applies the effective word
+    /// wrap. Callers handle activation, title and focus.
+    fn install_loaded_file_into_existing_tab(
+        &mut self,
+        tab_id: TabId,
+        absolute: PathBuf,
+        loaded: LoadedFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab(tab_id).is_none() {
+            return;
+        }
+        let (document, text) = Self::document_from_loaded(absolute, loaded);
+        self.clear_recovery_sync(tab_id);
+        self.apply_loaded_to_tab(tab_id, document, &text, window, cx);
+    }
+
     fn reload_tab_from_disk(
         &mut self,
         tab_id: TabId,
@@ -1986,14 +2945,7 @@ impl Editor {
         }
         let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let loaded = read_text_file(&absolute)?;
-        let document = Document::from_loaded(absolute, loaded);
-        let text = document.saved_text.clone();
-        if let Some(tab) = self.tab_mut(tab_id) {
-            tab.document = document;
-            tab.modified = false;
-        }
-        self.clear_recovery_sync(tab_id);
-        self.set_tab_text(tab_id, &text, window, cx);
+        self.install_loaded_file_into_existing_tab(tab_id, absolute, loaded, window, cx);
         if self.active == tab_id {
             self.sync_window_title(window);
         }
@@ -2059,6 +3011,7 @@ impl Editor {
                     self.sync_window_title(window);
                     self.refocus_editor(window, cx);
                     cx.notify();
+                    self.continue_open_queue_after_load(window, cx);
                 }
             },
             Err(ReadFileError::EncodingChoice { .. }) => {
@@ -2092,7 +3045,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(current) = self.tab(tab).map(|candidate| candidate.document.encoding) else {
+        let Some(current) = self
+            .tab(tab)
+            .filter(|candidate| candidate.load.is_none())
+            .map(|candidate| candidate.document.encoding)
+        else {
             self.refocus_editor(window, cx);
             cx.notify();
             return;
@@ -2138,6 +3095,7 @@ impl Editor {
                 self.dialog = None;
                 self.open_menu = None;
                 self.reload_tab_with_encoding(tab, selected, window, cx);
+                self.continue_open_queue_after_load(window, cx);
             }
             EncodingMode::Save => {
                 let Some(current) = self.tab(tab).map(|candidate| candidate.document.encoding)
@@ -2315,14 +3273,7 @@ impl Editor {
         let absolute = std::path::absolute(&path).unwrap_or(path);
         match read_text_file_with_encoding(&absolute, encoding) {
             Ok(loaded) => {
-                let document = Document::from_loaded(absolute, loaded);
-                let text = document.saved_text.clone();
-                if let Some(tab) = self.tab_mut(tab_id) {
-                    tab.document = document;
-                    tab.modified = false;
-                }
-                self.clear_recovery_sync(tab_id);
-                self.set_tab_text(tab_id, &text, window, cx);
+                self.install_loaded_file_into_existing_tab(tab_id, absolute, loaded, window, cx);
                 if self.active == tab_id {
                     self.sync_window_title(window);
                 }
@@ -2339,7 +3290,9 @@ impl Editor {
     }
 
     fn status_encoding_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_use_document_actions() {
+        if !self.can_use_document_actions()
+            || self.active_tab().is_none_or(|tab| tab.load.is_some())
+        {
             return;
         }
         let active = self.active;
@@ -2353,6 +3306,11 @@ impl Editor {
     /// removed strip index.
     fn remove_tab_raw(&mut self, tab_id: TabId) -> Option<usize> {
         let index = self.tab_index(tab_id)?;
+        // Removing a loading placeholder always cancels its background read;
+        // the worker result is discarded when the completion task runs.
+        if let Some(load) = self.tabs[index].load.take() {
+            load.cancel.store(true, Ordering::Relaxed);
+        }
         let was_active = self.active == tab_id;
         self.tabs.remove(index);
         self.tab_scroll_start = workspace::scroll_start_after_removal(self.tab_scroll_start, index);
@@ -2434,10 +3392,13 @@ impl Editor {
             self.sync_window_title(window);
             self.refocus_editor(window, cx);
             cx.notify();
+            self.continue_open_queue_after_load(window, cx);
         }
     }
 
     fn finish_window_close(&mut self, window: &mut Window) {
+        self.closing = true;
+        self.cancel_all_loads();
         self.clear_all_recovery_sync();
         self.materials.shutdown();
         window.remove_window();
@@ -2490,6 +3451,10 @@ impl Editor {
             .filter_map(|index| self.tab_id_at(index))
             .collect();
         let Some((&first, rest)) = ids.split_first() else {
+            // Loading placeholder tabs are unmodified, so a window with only
+            // clean/loading tabs closes immediately; cancel their reads.
+            self.closing = true;
+            self.cancel_all_loads();
             self.clear_all_recovery_sync();
             self.materials.shutdown();
             return true;
@@ -2882,6 +3847,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A loading placeholder has no visible editor; ignore edit actions so
+        // nothing can be inserted into the hidden engine behind the panel.
+        if self.active_tab().is_some_and(|tab| tab.load.is_some()) {
+            return;
+        }
         self.refocus_editor(window, cx);
         window.dispatch_action(action, cx);
     }
@@ -2890,10 +3860,10 @@ impl Editor {
         let wrap = !self.settings.word_wrap;
         self.settings.word_wrap = wrap;
         self.settings.save();
-        for tab in &self.tabs {
-            tab.editor
-                .update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
-        }
+        // Tabs whose document has a very long line keep wrapping off even
+        // when Word Wrap is turned on (performance guard, see
+        // `sync_tab_soft_wrap`); other tabs follow the global setting.
+        self.sync_all_soft_wrap(window, cx);
         self.refocus_editor(window, cx);
     }
 
@@ -3140,6 +4110,26 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_thresholds_follow_documented_boundaries() {
+        assert_eq!(BACKGROUND_LOAD_THRESHOLD, 8 * 1024 * 1024);
+        assert!(!should_background_load(0));
+        assert!(!should_background_load(BACKGROUND_LOAD_THRESHOLD));
+        assert!(should_background_load(BACKGROUND_LOAD_THRESHOLD + 1));
+        assert!(should_background_load(MAX_FILE_SIZE));
+        assert!(
+            !should_background_load(MAX_FILE_SIZE + 1),
+            "over-limit files use the synchronous refusal path"
+        );
+
+        assert_eq!(RECOVERY_BACKGROUND_THRESHOLD, 2 * 1024 * 1024);
+        assert!(!recovery_write_is_background(0));
+        assert!(!recovery_write_is_background(RECOVERY_BACKGROUND_THRESHOLD));
+        assert!(recovery_write_is_background(
+            RECOVERY_BACKGROUND_THRESHOLD + 1
+        ));
+    }
 
     #[test]
     fn tab_titles_use_file_names_or_translated_untitled_with_ordinals() {

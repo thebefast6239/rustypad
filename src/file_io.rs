@@ -23,6 +23,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::SystemTime;
 
 #[cfg(windows)]
@@ -34,14 +35,32 @@ use thiserror::Error;
 use crate::encodings::{self, Detection, DetectionCandidate, UnrepresentableReport, format_sample};
 pub use crate::encodings::{LineEnding, TextEncoding};
 
-/// Largest file rustypad will load (16 MiB).
+/// Largest raw file rustypad will load from disk (32 MiB).
 ///
-/// This keeps memory use predictable. A streaming editor for larger files is a
-/// separate future feature; until then oversized files are refused untouched.
-pub const MAX_FILE_SIZE: u64 = 16 * 1024 * 1024;
+/// This caps the raw bytes read before detection, decoding and line-ending
+/// normalization; files above it are refused untouched with a localized
+/// message that shows their actual size and this limit and are never truncated
+/// or partially loaded. Decoded text has its own [`MAX_TEXT_SIZE`] cap (64 MiB
+/// of UTF-8 bytes) because legacy code pages and UTF-16 decoding can expand
+/// the raw bytes.
+pub const MAX_FILE_SIZE: u64 = 32 * 1024 * 1024;
 
-/// Human-readable limit used in messages.
-pub const MAX_FILE_SIZE_LABEL: &str = "16 MB";
+/// Largest decoded document text rustypad will load (64 MiB of UTF-8 bytes).
+///
+/// Legacy Windows code pages can expand each raw byte to up to three UTF-8
+/// bytes and UTF-16 can expand two-byte units to up to three UTF-8 bytes, so a
+/// file within [`MAX_FILE_SIZE`] can still decode to a much larger string.
+/// Decoded text above this cap is refused untouched with
+/// [`ReadFileError::TextTooLarge`] before normalization and fingerprinting.
+pub const MAX_TEXT_SIZE: usize = 64 * 1024 * 1024;
+
+/// Human-readable raw-file limit used in English messages.
+pub const MAX_FILE_SIZE_LABEL: &str = "32 MB";
+
+/// Size of one raw read chunk for [`read_text_file_cancellable`] and
+/// [`read_text_file_with_encoding_cancellable`]. Cancellation is checked
+/// between chunks, and the shared progress counter is updated after each one.
+const READ_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// Fingerprint of the file on disk at the moment it was loaded or saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +117,18 @@ pub enum ReadFileError {
         /// Size reported by the file system, or the number of bytes read.
         size: u64,
     },
+    /// The decoded text is larger than [`MAX_TEXT_SIZE`] UTF-8 bytes, even
+    /// though the raw file is within [`MAX_FILE_SIZE`] (for example legacy or
+    /// UTF-16 expansion). The file was not changed.
+    #[error("decoded text is too large")]
+    TextTooLarge {
+        /// Path that was refused.
+        path: PathBuf,
+        /// Decoded text length in UTF-8 bytes.
+        text_bytes: usize,
+        /// Decoded-text limit in UTF-8 bytes.
+        limit: usize,
+    },
     /// The file contains NUL or control bytes and looks binary.
     #[error("file appears to be binary")]
     Binary(PathBuf),
@@ -130,6 +161,11 @@ pub enum ReadFileError {
         /// Encoding that was requested.
         encoding: TextEncoding,
     },
+    /// Reading was cancelled by the caller before the file was fully loaded
+    /// (for example the user cancelled a large background open). The file was
+    /// not changed.
+    #[error("opening was cancelled")]
+    Cancelled,
     /// Any other operating-system error.
     #[error("i/o error: {message}")]
     Io {
@@ -162,9 +198,18 @@ impl ReadFileError {
                 "This path is a symbolic link that points to itself or forms a loop.\n\n{}\n\nrustypad did not open the file and left the link and its targets untouched. Fix or remove the link in File Explorer and try again.",
                 path.display()
             ),
-            Self::TooLarge { path, size } => format!(
-                "This file is too large to open safely.\n\n{}\n\nIts size is {size} bytes; the current limit is {MAX_FILE_SIZE_LABEL}. The file was not loaded and was left untouched.",
-                path.display()
+            Self::TooLarge { path, size } => {
+                crate::i18n::too_large_message(crate::i18n::Language::En, path, *size)
+            }
+            Self::TextTooLarge {
+                path,
+                text_bytes,
+                limit,
+            } => crate::i18n::text_too_large_message(
+                crate::i18n::Language::En,
+                path,
+                *text_bytes,
+                *limit,
             ),
             Self::Binary(path) => format!(
                 "This looks like a binary file, so rustypad did not open it.\n\n{}\n\nrustypad edits plain text only and will not risk damaging binary data.",
@@ -187,6 +232,10 @@ impl ReadFileError {
                 encoding.label(),
                 path.display()
             ),
+            Self::Cancelled => {
+                "Opening the file was cancelled.\n\nThe file was not loaded and was left untouched."
+                    .to_string()
+            }
             Self::Io { path, message } => {
                 format!(
                     "The file could not be read.\n\n{}\n\n{message}",
@@ -422,7 +471,100 @@ impl SaveError {
 /// encoding, dominant line ending and optional byte-order mark are kept so
 /// saving can restore the original conventions byte for byte.
 pub fn read_text_file(path: &Path) -> Result<LoadedFile, ReadFileError> {
-    let (raw, modified) = read_raw_file(path)?;
+    read_text_file_impl(path, None, None, None)
+}
+
+/// Reads a text file with an explicitly chosen encoding.
+///
+/// The raw bytes are read and fingerprinted fresh. A leading byte-order mark
+/// is treated as encoding metadata and is not part of the returned text. A
+/// byte sequence that does not decode strictly, or that decodes to control
+/// characters other than tab, line breaks and form feed, is reported as
+/// [`ReadFileError::DecodeFailed`] and the file is left untouched.
+pub fn read_text_file_with_encoding(
+    path: &Path,
+    encoding: TextEncoding,
+) -> Result<LoadedFile, ReadFileError> {
+    read_text_file_impl(path, Some(encoding), None, None)
+}
+
+/// Reads a text file like [`read_text_file`], in chunks of about 1 MiB,
+/// cooperating with the caller's cancellation flag and progress counter.
+///
+/// `cancel` is checked before any file access and between raw chunks; when it
+/// is set, [`ReadFileError::Cancelled`] is returned and nothing is decoded.
+/// `progress` starts at zero, is updated after each chunk with the number of
+/// raw bytes read so far, and equals the bytes read after a successful load.
+/// Size checks, encoding detection, binary refusal and error variants are the
+/// same as for [`read_text_file`].
+pub fn read_text_file_cancellable(
+    path: &Path,
+    cancel: &AtomicBool,
+    progress: &AtomicU64,
+) -> Result<LoadedFile, ReadFileError> {
+    read_text_file_impl(path, None, Some(cancel), Some(progress))
+}
+
+/// Reads a text file with an explicitly chosen encoding, cooperating with a
+/// caller's cancellation flag and progress counter like
+/// [`read_text_file_cancellable`].
+pub fn read_text_file_with_encoding_cancellable(
+    path: &Path,
+    encoding: TextEncoding,
+    cancel: &AtomicBool,
+    progress: &AtomicU64,
+) -> Result<LoadedFile, ReadFileError> {
+    read_text_file_impl(path, Some(encoding), Some(cancel), Some(progress))
+}
+
+fn read_text_file_impl(
+    path: &Path,
+    explicit_encoding: Option<TextEncoding>,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&AtomicU64>,
+) -> Result<LoadedFile, ReadFileError> {
+    if is_cancelled(cancel) {
+        return Err(ReadFileError::Cancelled);
+    }
+    let (raw, modified) = read_raw_file(path, cancel, progress)?;
+    if is_cancelled(cancel) {
+        return Err(ReadFileError::Cancelled);
+    }
+    let result = match explicit_encoding {
+        Some(encoding) => decode_with_encoding(path, raw, modified, encoding),
+        None => detect_and_decode(path, raw, modified),
+    };
+    // A cancel that arrives while the bytes are being decoded discards any
+    // result (including an error or encoding choice): a cancelled open must
+    // not hand back a document or open an error/chooser flow.
+    if is_cancelled(cancel) {
+        return Err(ReadFileError::Cancelled);
+    }
+    result
+}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+/// Whether a raw byte count exceeds [`MAX_FILE_SIZE`]. Kept as a small pure
+/// helper so the exact boundary is unit-tested without reading a 32 MiB file.
+fn exceeds_size_limit(len: u64) -> bool {
+    len > MAX_FILE_SIZE
+}
+
+/// Whether decoded text of `len` UTF-8 bytes exceeds [`MAX_TEXT_SIZE`]. Kept
+/// as a pure helper so the exact boundary is unit-tested without allocating a
+/// 64 MiB string.
+pub fn text_exceeds_limit(len: usize) -> bool {
+    len > MAX_TEXT_SIZE
+}
+
+fn detect_and_decode(
+    path: &Path,
+    raw: Vec<u8>,
+    modified: Option<SystemTime>,
+) -> Result<LoadedFile, ReadFileError> {
     match encodings::detect(&raw) {
         Detection::Exact(encoding) => {
             let text =
@@ -430,6 +572,13 @@ pub fn read_text_file(path: &Path) -> Result<LoadedFile, ReadFileError> {
                     path: path.to_path_buf(),
                     encoding,
                 })?;
+            if text_exceeds_limit(text.len()) {
+                return Err(ReadFileError::TextTooLarge {
+                    path: path.to_path_buf(),
+                    text_bytes: text.len(),
+                    limit: MAX_TEXT_SIZE,
+                });
+            }
             if has_disallowed_controls(&text) {
                 return Err(ReadFileError::Binary(path.to_path_buf()));
             }
@@ -448,22 +597,23 @@ pub fn read_text_file(path: &Path) -> Result<LoadedFile, ReadFileError> {
     }
 }
 
-/// Reads a text file with an explicitly chosen encoding.
-///
-/// The raw bytes are read and fingerprinted fresh. A leading byte-order mark
-/// is treated as encoding metadata and is not part of the returned text. A
-/// byte sequence that does not decode strictly, or that decodes to control
-/// characters other than tab, line breaks and form feed, is reported as
-/// [`ReadFileError::DecodeFailed`] and the file is left untouched.
-pub fn read_text_file_with_encoding(
+fn decode_with_encoding(
     path: &Path,
+    raw: Vec<u8>,
+    modified: Option<SystemTime>,
     encoding: TextEncoding,
 ) -> Result<LoadedFile, ReadFileError> {
-    let (raw, modified) = read_raw_file(path)?;
     let text = encodings::decode(encoding, &raw).map_err(|_| ReadFileError::DecodeFailed {
         path: path.to_path_buf(),
         encoding,
     })?;
+    if text_exceeds_limit(text.len()) {
+        return Err(ReadFileError::TextTooLarge {
+            path: path.to_path_buf(),
+            text_bytes: text.len(),
+            limit: MAX_TEXT_SIZE,
+        });
+    }
     if has_disallowed_controls(&text) {
         return Err(ReadFileError::DecodeFailed {
             path: path.to_path_buf(),
@@ -482,36 +632,88 @@ fn has_disallowed_controls(text: &str) -> bool {
 /// Reads the raw bytes of a file after enforcing directory, size and I/O
 /// checks shared by all load paths. Returns the bytes and the file's last
 /// modification time.
-fn read_raw_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), ReadFileError> {
+///
+/// Bytes are read in chunks of at most [`READ_CHUNK_BYTES`]. Between chunks
+/// the optional cancellation flag is checked and the optional progress
+/// counter is updated. At most `MAX_FILE_SIZE + 1` bytes are read, so a file
+/// that grew after its metadata was checked is still refused as too large
+/// instead of being partially loaded.
+fn read_raw_file(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&AtomicU64>,
+) -> Result<(Vec<u8>, Option<SystemTime>), ReadFileError> {
+    if is_cancelled(cancel) {
+        return Err(ReadFileError::Cancelled);
+    }
+    if let Some(progress) = progress {
+        progress.store(0, Ordering::Relaxed);
+    }
     let metadata = fs::metadata(path).map_err(|error| map_read_io(path, error))?;
     if metadata.is_dir() {
         return Err(ReadFileError::IsDirectory(path.to_path_buf()));
     }
-    if metadata.len() > MAX_FILE_SIZE {
+    if exceeds_size_limit(metadata.len()) {
         return Err(ReadFileError::TooLarge {
             path: path.to_path_buf(),
             size: metadata.len(),
         });
     }
 
-    let file = File::open(path).map_err(|error| map_read_io(path, error))?;
+    let mut file = File::open(path).map_err(|error| map_read_io(path, error))?;
     let file_metadata = file.metadata().map_err(|error| map_read_io(path, error))?;
-    if file_metadata.len() > MAX_FILE_SIZE {
+    if exceeds_size_limit(file_metadata.len()) {
         return Err(ReadFileError::TooLarge {
             path: path.to_path_buf(),
             size: file_metadata.len(),
         });
     }
 
-    let mut raw = Vec::with_capacity(usize::try_from(file_metadata.len()).unwrap_or(0));
-    file.take(MAX_FILE_SIZE + 1)
-        .read_to_end(&mut raw)
-        .map_err(|error| map_read_io(path, error))?;
-    if raw.len() as u64 > MAX_FILE_SIZE {
-        return Err(ReadFileError::TooLarge {
-            path: path.to_path_buf(),
-            size: raw.len() as u64,
-        });
+    let reported_len = file_metadata.len();
+    let mut raw = Vec::with_capacity(usize::try_from(reported_len).unwrap_or(0));
+    // Small files get a small buffer so an ordinary open does not allocate a
+    // full chunk; larger files read in `READ_CHUNK_BYTES` chunks.
+    let chunk_size = usize::try_from(reported_len)
+        .unwrap_or(READ_CHUNK_BYTES)
+        .clamp(8 * 1024, READ_CHUNK_BYTES);
+    let mut buffer = vec![0u8; chunk_size];
+    let mut read_total: u64 = 0;
+    loop {
+        if is_cancelled(cancel) {
+            return Err(ReadFileError::Cancelled);
+        }
+        let remaining = (MAX_FILE_SIZE + 1).saturating_sub(read_total);
+        if remaining == 0 {
+            break;
+        }
+        let room = usize::try_from(remaining)
+            .unwrap_or(chunk_size)
+            .min(chunk_size);
+        let read = loop {
+            match file.read(&mut buffer[..room]) {
+                Ok(read) => break read,
+                // Like `read_to_end`, retry reads interrupted by a signal.
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(map_read_io(path, error)),
+            }
+        };
+        if read == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buffer[..read]);
+        read_total += read as u64;
+        if let Some(progress) = progress {
+            progress.store(read_total, Ordering::Relaxed);
+        }
+        if exceeds_size_limit(read_total) {
+            return Err(ReadFileError::TooLarge {
+                path: path.to_path_buf(),
+                size: read_total,
+            });
+        }
+    }
+    if is_cancelled(cancel) {
+        return Err(ReadFileError::Cancelled);
     }
     let modified = file_metadata.modified().ok();
     Ok((raw, modified))
@@ -1269,6 +1471,20 @@ mod tests {
             samples: vec!['№'],
         };
         assert!(single.user_message().contains("1 character that"));
+    }
+
+    #[test]
+    fn size_limit_boundary_is_strict() {
+        assert_eq!(MAX_FILE_SIZE, 32 * 1024 * 1024);
+        assert!(!exceeds_size_limit(0));
+        assert!(!exceeds_size_limit(MAX_FILE_SIZE));
+        assert!(exceeds_size_limit(MAX_FILE_SIZE + 1));
+        assert!(exceeds_size_limit(u64::MAX));
+        assert_eq!(MAX_TEXT_SIZE, 64 * 1024 * 1024);
+        assert!(!text_exceeds_limit(0));
+        assert!(!text_exceeds_limit(MAX_TEXT_SIZE));
+        assert!(text_exceeds_limit(MAX_TEXT_SIZE + 1));
+        assert!(text_exceeds_limit(usize::MAX));
     }
 
     #[test]

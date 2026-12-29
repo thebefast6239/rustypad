@@ -4,8 +4,10 @@
 //! unknown language codes; Russian is provided as a first-class translation.
 //! Document contents are never translated or passed through this module.
 
+use std::path::Path;
+
 use crate::encodings::{TextEncoding, format_sample};
-use crate::file_io::{MAX_FILE_SIZE_LABEL, ReadFileError, SaveError};
+use crate::file_io::{MAX_FILE_SIZE, MAX_FILE_SIZE_LABEL, ReadFileError, SaveError};
 
 /// A supported interface language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +258,14 @@ pub enum Key {
     EncodingAmbiguousTitle,
     /// Conversion confirmation dialog title.
     ConvertConfirmTitle,
+    /// Status bar state while a file is opening in the background.
+    StatusOpening,
+    /// Progress text while a file of unknown size is being read.
+    LoadingReading,
+    /// Cancel button label while a background open is stopping.
+    LoadingCancelling,
+    /// Status bar notice when word wrap is forced off for a long line.
+    StatusLongLineWrapOff,
 }
 
 impl Key {
@@ -358,6 +368,10 @@ impl Key {
         Key::EncodingHintKoi8R,
         Key::EncodingAmbiguousTitle,
         Key::ConvertConfirmTitle,
+        Key::StatusOpening,
+        Key::LoadingReading,
+        Key::LoadingCancelling,
+        Key::StatusLongLineWrapOff,
     ];
 }
 
@@ -604,6 +618,107 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, EncodingAmbiguousTitle) => "В какой кодировке этот файл?",
         (En, ConvertConfirmTitle) => "Save in another encoding?",
         (Ru, ConvertConfirmTitle) => "Сохранить в другой кодировке?",
+        (En, StatusOpening) => "Opening…",
+        (Ru, StatusOpening) => "Открытие…",
+        (En, LoadingReading) => "Reading the file…",
+        (Ru, LoadingReading) => "Чтение файла…",
+        (En, LoadingCancelling) => "Cancelling…",
+        (Ru, LoadingCancelling) => "Отмена…",
+        (En, StatusLongLineWrapOff) => "Line wrap is off for long lines",
+        (Ru, StatusLongLineWrapOff) => "Перенос строк отключён для длинных строк",
+    }
+}
+
+/// Formats a byte count as megabytes with one decimal place, trimming a
+/// trailing `.0`, using the language's decimal separator (for example `32`,
+/// `1.5` or `1,5`).
+pub fn format_megabytes(language: Language, bytes: u64) -> String {
+    let value = bytes as f64 / (1024.0 * 1024.0);
+    let mut text = format!("{value:.1}");
+    if text.ends_with(".0") {
+        text.truncate(text.len() - 2);
+    }
+    match language {
+        Language::En => text,
+        Language::Ru => text.replace('.', ","),
+    }
+}
+
+/// Formats a byte count as a localized megabyte string (for example
+/// `32 MB` / `32 МБ`, `1.5 MB` / `1,5 МБ`).
+pub fn format_file_size(language: Language, bytes: u64) -> String {
+    let number = format_megabytes(language, bytes);
+    match language {
+        Language::En => format!("{number} MB"),
+        Language::Ru => format!("{number} МБ"),
+    }
+}
+
+/// Title shown while a file is opening in the background.
+pub fn loading_title(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("Opening “{name}”…"),
+        Language::Ru => format!("Открытие файла «{name}»…"),
+    }
+}
+
+/// Progress text shown while a file is opening in the background. `done` and
+/// `total` are raw byte counts.
+pub fn loading_progress(language: Language, done: u64, total: u64) -> String {
+    match language {
+        Language::En => format!(
+            "{} of {} MB",
+            format_megabytes(language, done),
+            format_megabytes(language, total)
+        ),
+        Language::Ru => format!(
+            "{} из {} МБ",
+            format_megabytes(language, done),
+            format_megabytes(language, total)
+        ),
+    }
+}
+
+/// Message explaining that a file exceeds [`MAX_FILE_SIZE`], showing both the
+/// exact byte count and a human-readable size and limit.
+pub fn too_large_message(language: Language, path: &Path, size: u64) -> String {
+    let size_text = format_file_size(language, size);
+    let limit = match language {
+        Language::En => MAX_FILE_SIZE_LABEL.to_string(),
+        Language::Ru => format_file_size(language, MAX_FILE_SIZE),
+    };
+    match language {
+        Language::En => format!(
+            "This file is too large to open safely.\n\n{}\n\nIts size is {size} bytes ({size_text}); the current limit is {limit}. The file was not loaded and was left untouched.",
+            path.display()
+        ),
+        Language::Ru => format!(
+            "Файл слишком большой, чтобы открыть его безопасно.\n\n{}\n\nЕго размер — {size} байт ({size_text}); текущий предел — {limit}. Файл не загружался и остался нетронутым.",
+            path.display()
+        ),
+    }
+}
+
+/// Message explaining that a file's decoded text exceeds the text-size limit,
+/// even though the raw file itself is within the file-size limit. Shows both
+/// the exact decoded byte count and human-readable text size and limit.
+pub fn text_too_large_message(
+    language: Language,
+    path: &Path,
+    text_bytes: usize,
+    limit: usize,
+) -> String {
+    let size_text = format_file_size(language, text_bytes as u64);
+    let limit_text = format_file_size(language, limit as u64);
+    match language {
+        Language::En => format!(
+            "This file's text is too large to open safely.\n\n{}\n\nThe file itself is within the size limit, but its decoded text is {text_bytes} bytes ({size_text}); the current text limit is {limit_text}. The file was not loaded and was left untouched.",
+            path.display()
+        ),
+        Language::Ru => format!(
+            "Текст этого файла слишком большой, чтобы открыть его безопасно.\n\n{}\n\nСам файл укладывается в предел размера, но его текст после декодирования занимает {text_bytes} байт ({size_text}); текущий предел текста — {limit_text}. Файл не загружался и остался нетронутым.",
+            path.display()
+        ),
     }
 }
 
@@ -873,10 +988,15 @@ pub fn read_error_message(language: Language, error: &ReadFileError) -> String {
                 "Этот путь — символическая ссылка, которая указывает сама на себя или образует цикл.\n\n{}\n\nrustypad не стал открывать файл и не трогал ни ссылку, ни её цели. Исправьте или удалите ссылку в Проводнике и попробуйте снова.",
                 path.display()
             ),
-            ReadFileError::TooLarge { path, size } => format!(
-                "Файл слишком большой, чтобы открыть его безопасно.\n\n{}\n\nЕго размер — {size} байт; текущий предел — {MAX_FILE_SIZE_LABEL}. Файл не загружался и остался нетронутым.",
-                path.display()
-            ),
+            ReadFileError::TooLarge { path, size } => too_large_message(language, path, *size),
+            ReadFileError::TextTooLarge {
+                path,
+                text_bytes,
+                limit,
+            } => text_too_large_message(language, path, *text_bytes, *limit),
+            ReadFileError::Cancelled => {
+                "Открытие файла отменено.\n\nФайл не загружался и остался нетронутым.".to_string()
+            }
             ReadFileError::Binary(path) => format!(
                 "Похоже, это двоичный файл, поэтому rustypad не стал его открывать.\n\n{}\n\nrustypad работает только с простым текстом и не рискует повредить двоичные данные.",
                 path.display()
@@ -1126,6 +1246,117 @@ mod tests {
             encoding_not_representable_message(Language::En, TextEncoding::Cp866, 1, &['Ж']),
             encoding_not_representable_message(Language::Ru, TextEncoding::Cp866, 1, &['Ж'])
         );
+    }
+
+    #[test]
+    fn loading_and_large_file_messages_are_localized() {
+        for key in [
+            Key::StatusOpening,
+            Key::LoadingReading,
+            Key::LoadingCancelling,
+            Key::StatusLongLineWrapOff,
+        ] {
+            for language in [Language::En, Language::Ru] {
+                assert!(
+                    !text(language, key).trim().is_empty(),
+                    "{language:?} is missing {key:?}"
+                );
+            }
+            assert_ne!(text(Language::En, key), text(Language::Ru, key));
+        }
+
+        assert_eq!(format_megabytes(Language::En, 0), "0");
+        assert_eq!(format_megabytes(Language::En, 1024 * 1024), "1");
+        assert_eq!(format_megabytes(Language::En, 512 * 1024), "0.5");
+        assert_eq!(format_megabytes(Language::Ru, 512 * 1024), "0,5");
+        assert_eq!(format_megabytes(Language::En, 32 * 1024 * 1024), "32");
+        assert_eq!(format_file_size(Language::En, 32 * 1024 * 1024), "32 MB");
+        assert_eq!(format_file_size(Language::Ru, 32 * 1024 * 1024), "32 МБ");
+        let thirty_two_and_half = 32 * 1024 * 1024 + 512 * 1024;
+        assert_eq!(
+            format_file_size(Language::En, thirty_two_and_half),
+            "32.5 MB"
+        );
+        assert_eq!(
+            format_file_size(Language::Ru, thirty_two_and_half),
+            "32,5 МБ"
+        );
+
+        assert_eq!(
+            loading_title(Language::En, "notes.txt"),
+            "Opening “notes.txt”…"
+        );
+        assert_eq!(
+            loading_title(Language::Ru, "notes.txt"),
+            "Открытие файла «notes.txt»…"
+        );
+        assert_eq!(
+            loading_progress(Language::En, 0, 32 * 1024 * 1024),
+            "0 of 32 MB"
+        );
+        assert_eq!(
+            loading_progress(Language::En, 16 * 1024 * 1024, 32 * 1024 * 1024),
+            "16 of 32 MB"
+        );
+        assert_eq!(
+            loading_progress(Language::Ru, thirty_two_and_half, 64 * 1024 * 1024),
+            "32,5 из 64 МБ"
+        );
+
+        let path = std::path::PathBuf::from(r"C:\Notes\big.txt");
+        let size = 33 * 1024 * 1024 + 512 * 1024;
+        let en = too_large_message(Language::En, &path, size);
+        assert!(en.contains("big.txt"));
+        assert!(en.contains(&size.to_string()));
+        assert!(en.contains("33.5 MB"));
+        assert!(en.contains("32 MB"));
+        assert!(en.contains("not loaded"));
+        let ru = too_large_message(Language::Ru, &path, size);
+        assert!(ru.contains("big.txt"));
+        assert!(ru.contains("33,5 МБ"));
+        assert!(ru.contains("32 МБ"));
+        assert!(ru.contains("не загружался"));
+
+        let error = ReadFileError::TooLarge {
+            path: path.clone(),
+            size,
+        };
+        assert_eq!(read_error_message(Language::En, &error), en);
+        assert_eq!(read_error_message(Language::Ru, &error), ru);
+        assert_eq!(error.user_message(), en);
+        assert!(error.user_message().contains("32 MB"));
+
+        let cancelled = ReadFileError::Cancelled;
+        let en_cancelled = read_error_message(Language::En, &cancelled);
+        let ru_cancelled = read_error_message(Language::Ru, &cancelled);
+        assert!(en_cancelled.contains("cancelled"));
+        assert!(ru_cancelled.contains("отменено"));
+        assert_ne!(en_cancelled, ru_cancelled);
+
+        let text_limit = 64 * 1024 * 1024;
+        let text_bytes = 64 * 1024 * 1024 + 512 * 1024;
+        let en = text_too_large_message(Language::En, &path, text_bytes, text_limit);
+        assert!(en.contains("big.txt"));
+        assert!(en.contains(&text_bytes.to_string()));
+        assert!(en.contains("64.5 MB"));
+        assert!(en.contains("64 MB"));
+        assert!(en.contains("not loaded"));
+        let ru = text_too_large_message(Language::Ru, &path, text_bytes, text_limit);
+        assert!(ru.contains("big.txt"));
+        assert!(ru.contains(&text_bytes.to_string()));
+        assert!(ru.contains("64,5 МБ"));
+        assert!(ru.contains("64 МБ"));
+        assert!(ru.contains("не загружался"));
+        let error = ReadFileError::TextTooLarge {
+            path: path.clone(),
+            text_bytes,
+            limit: text_limit,
+        };
+        assert_eq!(read_error_message(Language::En, &error), en);
+        assert_eq!(read_error_message(Language::Ru, &error), ru);
+        assert_eq!(error.user_message(), en);
+        assert!(error.user_message().contains("64 MB"));
+        assert_ne!(en, ru);
     }
 
     #[test]

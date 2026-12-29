@@ -97,6 +97,58 @@ impl Document {
     }
 }
 
+/// Documents whose text is larger than this use the large-document editing
+/// mode: edits mark the document modified until the next save or load instead
+/// of materializing and comparing the full text on every keystroke, and the
+/// loaded text is not kept as a second saved copy.
+pub const LARGE_DOC_THRESHOLD: usize = 16 * 1024 * 1024;
+
+/// Lines longer than this (in bytes, without a `\n`) make rustypad disable
+/// word wrap for the document as a performance guard: laying out a single
+/// enormous line with soft wrap is very slow. The guard is re-evaluated on
+/// load, reload, recovery restore and save; toggling Word Wrap never enables
+/// wrapping for such a tab. Wrapping is a view setting only, so the text on
+/// disk is never changed.
+pub const LONG_LINE_BYTES: usize = 40_000;
+
+/// Whether a document of `len` UTF-8 bytes uses the large-document mode.
+pub fn is_large_doc_len(len: usize) -> bool {
+    len > LARGE_DOC_THRESHOLD
+}
+
+/// Length in bytes of the longest line in `text`, where only `\n` ends a
+/// line. Documents are stored with normalized line endings, so a stray `\r`
+/// counts as an ordinary byte.
+pub fn longest_line_bytes(text: &str) -> usize {
+    let mut longest = 0usize;
+    let mut current = 0usize;
+    for &byte in text.as_bytes() {
+        if byte == b'\n' {
+            longest = longest.max(current);
+            current = 0;
+        } else {
+            current += 1;
+        }
+    }
+    longest.max(current)
+}
+
+/// Whether any line in `text` is longer than [`LONG_LINE_BYTES`].
+pub fn has_very_long_line(text: &str) -> bool {
+    let mut current = 0usize;
+    for &byte in text.as_bytes() {
+        if byte == b'\n' {
+            current = 0;
+        } else {
+            current += 1;
+            if current > LONG_LINE_BYTES {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Caret location shown in the status bar (1-based line and column).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CursorPosition {
@@ -159,6 +211,76 @@ mod tests {
             cursor_position(text, 9_999),
             CursorPosition { line: 1, column: 7 }
         );
+    }
+
+    #[test]
+    fn longest_line_counts_bytes_between_newlines() {
+        assert_eq!(longest_line_bytes(""), 0);
+        assert_eq!(longest_line_bytes("one\ntwo\nthree"), 5);
+        assert_eq!(longest_line_bytes("abc\n"), 3);
+        assert_eq!(longest_line_bytes("\n\nabc"), 3);
+        // Bytes, not characters: two Cyrillic letters are four UTF-8 bytes.
+        assert_eq!(longest_line_bytes("да\nx"), 4);
+    }
+
+    #[test]
+    fn long_line_guard_triggers_only_above_forty_thousand_bytes() {
+        assert_eq!(LONG_LINE_BYTES, 40_000);
+        let exact = "a".repeat(LONG_LINE_BYTES);
+        assert!(!has_very_long_line(&exact));
+        assert_eq!(longest_line_bytes(&exact), LONG_LINE_BYTES);
+        let over = "a".repeat(LONG_LINE_BYTES + 1);
+        assert!(has_very_long_line(&over));
+        assert_eq!(longest_line_bytes(&over), LONG_LINE_BYTES + 1);
+
+        // A newline resets the run: two lines at the limit are accepted.
+        let two_lines = format!(
+            "{}\n{}",
+            "a".repeat(LONG_LINE_BYTES),
+            "b".repeat(LONG_LINE_BYTES)
+        );
+        assert!(!has_very_long_line(&two_lines));
+        assert_eq!(longest_line_bytes(&two_lines), LONG_LINE_BYTES);
+
+        // Only `\n` ends a line; a carriage return counts as an ordinary byte.
+        let cr_only = format!("{}\r", "a".repeat(LONG_LINE_BYTES));
+        assert!(has_very_long_line(&cr_only));
+        assert_eq!(longest_line_bytes(&cr_only), LONG_LINE_BYTES + 1);
+
+        // The long run does not have to be the first line.
+        let last_line = format!("short\n{}", "z".repeat(LONG_LINE_BYTES + 1));
+        assert!(has_very_long_line(&last_line));
+
+        // Mixed newlines: `\n` resets the run even after a full-length line;
+        // an unnormalized CRLF counts the CR as an ordinary byte, so a line
+        // at the limit followed by CRLF trips the guard (documents are stored
+        // normalized to `\n`, so real saved text is unaffected).
+        let lf_edges = format!(
+            "{}\n{}\n",
+            "a".repeat(LONG_LINE_BYTES),
+            "b".repeat(LONG_LINE_BYTES)
+        );
+        assert!(!has_very_long_line(&lf_edges));
+        assert_eq!(longest_line_bytes(&lf_edges), LONG_LINE_BYTES);
+        let crlf_edge = format!("{}\r\n", "a".repeat(LONG_LINE_BYTES));
+        assert!(has_very_long_line(&crlf_edge));
+        assert_eq!(longest_line_bytes(&crlf_edge), LONG_LINE_BYTES + 1);
+
+        // A long line after many short lines is still detected.
+        let mut many_short = String::new();
+        for _ in 0..100 {
+            many_short.push_str("short line\n");
+        }
+        many_short.push_str(&"q".repeat(LONG_LINE_BYTES + 1));
+        assert!(has_very_long_line(&many_short));
+    }
+
+    #[test]
+    fn large_document_threshold_is_strict() {
+        assert_eq!(LARGE_DOC_THRESHOLD, 16 * 1024 * 1024);
+        assert!(!is_large_doc_len(0));
+        assert!(!is_large_doc_len(LARGE_DOC_THRESHOLD));
+        assert!(is_large_doc_len(LARGE_DOC_THRESHOLD + 1));
     }
 
     #[test]

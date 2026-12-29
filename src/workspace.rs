@@ -4,8 +4,47 @@
 //! caller. The application maps them to stable tab identifiers or snapshots of
 //! the tabs it is operating on.
 
+use std::path::{Path, PathBuf};
+
 /// Position of a tab in the document tab strip.
 pub type TabIndex = usize;
+
+/// Whether a snapshot file written by a stale background recovery write must
+/// be kept rather than removed.
+///
+/// A file is kept when its tab still exists and either still has unsaved
+/// modifications (the file may be the only fallback snapshot when a newer
+/// synchronous write failed) or the tab's current session path already owns
+/// that file (a newer snapshot was written to the same path). When the tab is
+/// gone, or still exists unmodified without owning the path, the stale file is
+/// removed.
+pub fn stale_snapshot_should_be_kept(
+    tab_exists: bool,
+    tab_modified: bool,
+    session_path_equals_written_path: bool,
+) -> bool {
+    tab_exists && (tab_modified || session_path_equals_written_path)
+}
+
+/// Whether a completed, stale or skipped background recovery write should
+/// re-arm the normal recovery debounce/watchdog timers instead of writing
+/// immediately: only when the tab still exists, is modified and dirty, and no
+/// other write is already in flight.
+pub fn completion_should_rearm(
+    tab_exists: bool,
+    modified: bool,
+    dirty: bool,
+    write_in_flight: bool,
+) -> bool {
+    tab_exists && modified && dirty && !write_in_flight
+}
+
+/// Whether an orphan snapshot path is owned by a live tab and must therefore
+/// never be deleted as an orphan. `live_paths` holds the current session and
+/// in-flight snapshot paths of every open tab.
+pub fn orphan_path_is_live(path: &Path, live_paths: &[PathBuf]) -> bool {
+    live_paths.iter().any(|live| live == path)
+}
 
 /// Whether a tab is a pristine untitled document that may be reused by a new
 /// open request or replaced without an unsaved-changes prompt.
@@ -202,6 +241,44 @@ pub fn scroll_start_to_show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_snapshot_is_kept_only_for_live_modified_or_owned_paths() {
+        // Tab gone: the stale file is never kept, even if it was modified.
+        assert!(!stale_snapshot_should_be_kept(false, false, false));
+        assert!(!stale_snapshot_should_be_kept(false, true, false));
+        assert!(!stale_snapshot_should_be_kept(false, true, true));
+        // Tab exists and is still modified: keep as a fallback snapshot.
+        assert!(stale_snapshot_should_be_kept(true, true, false));
+        assert!(stale_snapshot_should_be_kept(true, true, true));
+        // A newer snapshot owns the deterministic path: never delete it.
+        assert!(stale_snapshot_should_be_kept(true, false, true));
+        // Clean tab without ownership: the stale file is obsolete.
+        assert!(!stale_snapshot_should_be_kept(true, false, false));
+    }
+
+    #[test]
+    fn completion_rearms_only_for_existing_modified_dirty_tabs_without_write() {
+        assert!(completion_should_rearm(true, true, true, false));
+        assert!(!completion_should_rearm(false, true, true, false));
+        assert!(!completion_should_rearm(true, false, true, false));
+        assert!(!completion_should_rearm(true, true, false, false));
+        assert!(!completion_should_rearm(true, true, true, true));
+    }
+
+    #[test]
+    fn orphan_paths_owned_by_live_tabs_are_protected() {
+        let live = PathBuf::from(r"C:\recovery\recovery-1-2.json");
+        let other = PathBuf::from(r"C:\recovery\recovery-1-3.json");
+        let live_paths = vec![live.clone()];
+        assert!(orphan_path_is_live(&live, &live_paths));
+        assert!(!orphan_path_is_live(&other, &live_paths));
+        assert!(!orphan_path_is_live(&live, &[]));
+        assert!(!orphan_path_is_live(
+            Path::new("recovery-1-2.json"),
+            &live_paths
+        ));
+    }
 
     #[test]
     fn pristine_untitled_requires_every_clean_condition() {

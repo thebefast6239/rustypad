@@ -1,6 +1,8 @@
 //! Rendering for the main window: title bar, tabs, editor, status bar, menus
 //! and dialogs.
 
+use std::sync::atomic::Ordering;
+
 use gpui::{
     AnyElement, BoxShadow, ClickEvent, Context, FontWeight, IntoElement, MouseButton,
     ParentElement, Pixels, Render, SharedString, Stateful, Styled, Window, WindowControlArea, div,
@@ -17,7 +19,7 @@ use crate::workspace;
 use super::{
     APP_NAME, BASE_EDITOR_SIZE, BASE_UI_SIZE, ButtonKind, CAPTION_BUTTON_WIDTH, DIALOG_CONTEXT,
     Dialog, Editor, EncodingMode, MenuKind, MenuRow, ROOT_CONTEXT, RecoveryDialogError,
-    STATUSBAR_HEIGHT, TOPBAR_HEIGHT, TabId,
+    STATUSBAR_HEIGHT, TOPBAR_HEIGHT, Tab, TabId, TabLoad, error_file_label,
 };
 
 const TABBAR_HEIGHT: f32 = 34.0;
@@ -607,6 +609,63 @@ impl Editor {
         let s = p.scale;
         let l = self.language;
         let active_tab = self.active_tab();
+        let separator = || {
+            div()
+                .w(px(1.0))
+                .h(px(12.0 * s))
+                .bg(p.border)
+                .flex_shrink_0()
+        };
+
+        // While a file is loading, show only its name, any workspace-wide
+        // recovery cleanup warning, and the Opening… state; cursor, encoding
+        // and line ending are unknown until it has loaded.
+        if let Some(tab) = active_tab
+            && let Some(load) = &tab.load
+        {
+            let mut bar = div()
+                .id("statusbar")
+                .w_full()
+                .h(px(STATUSBAR_HEIGHT * s))
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .gap(px(12.0 * s))
+                .px(px(12.0 * s))
+                .bg(p.window_bg())
+                .border_t_1()
+                .border_color(p.border)
+                .text_size(px(11.5 * s))
+                .text_color(p.text_secondary)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(error_file_label(&load.path)),
+                );
+            if self.recovery_cleanup_warning() {
+                bar = bar
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(p.danger)
+                            .child(i18n::text(l, Key::RecoveryCleanupFailed)),
+                    )
+                    .child(separator());
+            }
+            return bar
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(p.text_secondary)
+                        .child(i18n::text(l, Key::StatusOpening)),
+                )
+                .into_any_element();
+        }
+
         let path_label = active_tab.map_or_else(
             || i18n::text(l, Key::NewDocument).to_string(),
             |tab| {
@@ -648,13 +707,10 @@ impl Editor {
         } else {
             None
         };
-        let separator = || {
-            div()
-                .w(px(1.0))
-                .h(px(12.0 * s))
-                .bg(p.border)
-                .flex_shrink_0()
-        };
+        // Visible notice when the long-line performance guard disabled word
+        // wrap for this tab even though the global Word Wrap setting is on.
+        let wrap_forced_off =
+            active_tab.is_some_and(|tab| self.settings.word_wrap && tab.wrap_forced_off);
 
         let mut bar = div()
             .id("statusbar")
@@ -712,6 +768,16 @@ impl Editor {
                 .child(div().whitespace_nowrap().text_color(p.danger).child(label))
                 .child(separator());
         }
+        if wrap_forced_off {
+            bar = bar
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(p.text_secondary)
+                        .child(i18n::text(l, Key::StatusLongLineWrapOff)),
+                )
+                .child(separator());
+        }
         bar.child(
             div()
                 .whitespace_nowrap()
@@ -722,7 +788,100 @@ impl Editor {
         .into_any_element()
     }
 
-    fn render_editor(&self, p: Palette) -> AnyElement {
+    /// Centered loading panel shown instead of the editor while a large file
+    /// is read in the background: file name, localized title, progress bar and
+    /// text (or the unknown-size reading label) and a Cancel button that turns
+    /// into a disabled "Cancelling…" label until the worker stops.
+    fn render_loading_panel(
+        &self,
+        tab: &Tab,
+        load: &TabLoad,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = p.scale;
+        let l = self.language;
+        let name = self.tab_display_name(tab);
+        let done = load.progress.load(Ordering::Relaxed).min(load.total);
+        let mut panel = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.0 * s))
+            .px(px(24.0 * s))
+            .child(
+                div()
+                    .max_w(relative(0.6))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(14.0 * s))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text)
+                    .child(name.clone()),
+            )
+            .child(
+                div()
+                    .max_w(relative(0.8))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.5 * s))
+                    .text_color(p.text_secondary)
+                    .child(i18n::loading_title(l, &name)),
+            );
+        if load.total > 0 {
+            let fraction = (done as f32 / load.total as f32).clamp(0.0, 1.0);
+            panel = panel
+                .child(
+                    div()
+                        .w(px(240.0 * s))
+                        .h(px(4.0 * s))
+                        .rounded_full()
+                        .bg(p.divider)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(240.0 * s * fraction))
+                                .rounded_full()
+                                .bg(p.accent),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5 * s))
+                        .text_color(p.text_tertiary)
+                        .child(i18n::loading_progress(l, done, load.total)),
+                );
+        } else {
+            panel = panel.child(
+                div()
+                    .text_size(px(11.5 * s))
+                    .text_color(p.text_tertiary)
+                    .child(i18n::text(l, Key::LoadingReading)),
+            );
+        }
+        let cancel = if load.cancelling {
+            disabled_button("loading-cancel", i18n::text(l, Key::LoadingCancelling), p)
+        } else {
+            styled_button(
+                "loading-cancel",
+                i18n::text(l, Key::ButtonCancel),
+                ButtonKind::Secondary,
+                p,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.cancel_active_load(cx);
+            }))
+            .into_any_element()
+        };
+        panel.child(cancel).into_any_element()
+    }
+
+    fn render_editor(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let s = p.scale;
         let mut host = div()
             .id("editor-host")
@@ -733,17 +892,21 @@ impl Editor {
             .overflow_hidden()
             .bg(p.content_bg());
         if let Some(tab) = self.active_tab() {
-            host = host.child(
-                Textarea::new(&tab.editor)
-                    .appearance(false)
-                    .bordered(false)
-                    .size_full()
-                    .font_family(self.fonts.mono.clone())
-                    .text_size(px(BASE_EDITOR_SIZE * s))
-                    .line_height(relative(1.55))
-                    .px(px(8.0 * s))
-                    .py(px(6.0 * s)),
-            );
+            if let Some(load) = &tab.load {
+                host = host.child(self.render_loading_panel(tab, load, p, cx));
+            } else {
+                host = host.child(
+                    Textarea::new(&tab.editor)
+                        .appearance(false)
+                        .bordered(false)
+                        .size_full()
+                        .font_family(self.fonts.mono.clone())
+                        .text_size(px(BASE_EDITOR_SIZE * s))
+                        .line_height(relative(1.55))
+                        .px(px(8.0 * s))
+                        .py(px(6.0 * s)),
+                );
+            }
         }
         host.into_any_element()
     }
@@ -1659,7 +1822,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_dismiss_menu))
             .child(self.render_titlebar(window, p, &layout, cx))
             .child(self.render_tab_strip(window, p, cx))
-            .child(self.render_editor(p))
+            .child(self.render_editor(p, cx))
             .child(self.render_statusbar(p, cx));
 
         let root = if let Some(kind) = self.open_menu {
