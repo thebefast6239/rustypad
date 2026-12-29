@@ -4,7 +4,7 @@
 # directory and drives its real window with Win32 PostMessageW messages
 # (WM_CHAR text input, VK_RETURN for the recovery dialog's Restore button).
 # It verifies that unsaved text is snapshotted during continuous typing,
-# survives a forced termination, is restored by the recovery dialog with the
+# survives a forced termination and failed file launches, is restored with the
 # handoff writing the new snapshot before removing the source, survives a
 # forced kill right after Restore, and can be restored a second time.
 #
@@ -240,8 +240,10 @@ function Wait-SnapshotSettled {
 }
 
 function Start-Rustypad {
-    param([string]$Path, [string]$WorkingDirectory)
-    $process = Start-Process -FilePath $Path -WorkingDirectory $WorkingDirectory -PassThru
+    param([string]$Path, [string]$WorkingDirectory, [string]$Document)
+    $options = @{}
+    if ($Document) { $options.ArgumentList = '-- "' + $Document + '"' }
+    $process = Start-Process -FilePath $Path -WorkingDirectory $WorkingDirectory -PassThru @options
     try { [void]$process.WaitForInputIdle(10000) } catch { }
     $deadline = (Get-Date).AddSeconds(15)
     while ((Get-Date) -lt $deadline) {
@@ -351,6 +353,27 @@ try {
     $killOk = ($gone1 -and $afterKill.Count -eq 1 -and $afterKillSnap.Path -eq $sourcePath -and $afterKillSnap.FilePid -eq $p1Pid -and (Test-SnapshotRecord -Record $afterKillSnap.Record -ExpectedPid $p1Pid) -and $textAfterKill -eq $sourceText)
     Add-Result 'forced_termination_keeps_snapshot' $killOk "processGone=$gone1 snapshots=$($afterKill.Count) pid=$p1Pid textIdentical=$($textAfterKill -eq $sourceText)"
     if (-not $killOk) { Stop-E2E }
+
+    # A failed external launch should exit without consuming the pending recovery.
+    $missing = Join-Path $tempRoot 'missing file.txt'
+    $binary = Join-Path $tempRoot 'binary.txt'
+    [IO.File]::WriteAllBytes($binary, [byte[]](65, 0, 66))
+    foreach ($action in 'Enter', 'Escape', 'Close') {
+        $document = if ($action -eq 'Escape') { $binary } else { $missing }
+        $p1 = Start-Rustypad -Path $exePath -WorkingDirectory $exeDir -Document $document
+        [void]$trackedPids.Add($p1.Id)
+        $alive = -not $p1.HasExited
+        $sent = if ($action -eq 'Close') {
+            $p1.CloseMainWindow()
+        } else {
+            $key = if ($action -eq 'Enter') { 13 } else { 27 }
+            [RustypadRecoveryE2E.User32]::PostMessageW($p1.MainWindowHandle, 0x0100, [IntPtr]$key, [IntPtr]0)
+        }
+        $ok = $alive -and $sent -and $p1.WaitForExit(5000) -and $p1.ExitCode -eq 0 -and (Test-Path -LiteralPath $sourcePath)
+        Add-Result "startup_error_exits_on_$action" $ok "windowAliveBeforeDismissal=$alive sent=$sent"
+        if (-not $ok) { Stop-E2E }
+        $p1 = $null
+    }
 
     # Phase C: relaunch; Enter chooses Restore. The handoff must write the new
     # snapshot before removing the offered source, with identical text.

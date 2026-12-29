@@ -160,6 +160,10 @@ enum Dialog {
         kind: ConflictKind,
         continuation: Option<PendingAction>,
     },
+    StartupOpenError {
+        title: String,
+        message: String,
+    },
     Message {
         title: String,
         message: String,
@@ -341,7 +345,7 @@ impl Editor {
             if let Err(error) = this.try_load_path(&path, window, cx) {
                 let title = i18n::text(this.language, Key::ErrorOpenTitle).to_string();
                 let message = i18n::read_error_message(this.language, &error);
-                this.open_dialog(Dialog::Message { title, message }, window, cx);
+                this.open_dialog(Dialog::StartupOpenError { title, message }, window, cx);
             }
         } else if let Some(record) = state.recoverable {
             this.open_dialog(Dialog::Recovered { record }, window, cx);
@@ -822,6 +826,10 @@ impl Editor {
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.dialog.take() {
+            if matches!(dialog, Dialog::StartupOpenError { .. }) {
+                self.request_action(PendingAction::CloseWindow, window, cx);
+                return;
+            }
             if matches!(dialog, Dialog::Recovered { .. }) {
                 // "Not Now" / Escape keeps the snapshot and hides any error.
                 self.recovery.offered_error = None;
@@ -1291,7 +1299,9 @@ impl Editor {
             Some(Dialog::Recovered { record }) => self.restore_recovered(record, window, cx),
             #[cfg(windows)]
             Some(Dialog::TextDefaults) => self.close_dialog(window, cx),
-            Some(Dialog::Message { .. } | Dialog::About) => self.close_dialog(window, cx),
+            Some(Dialog::StartupOpenError { .. } | Dialog::Message { .. } | Dialog::About) => {
+                self.close_dialog(window, cx)
+            }
             None => {}
         }
     }
@@ -1552,6 +1562,9 @@ impl Editor {
 
     /// Called for both the title-bar Close button and Alt+F4.
     pub fn on_close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if matches!(self.dialog, Some(Dialog::StartupOpenError { .. })) && !self.picker_busy {
+            self.dialog = None;
+        }
         if self.picker_busy || self.dialog.is_some() {
             return false;
         }
@@ -2156,7 +2169,7 @@ impl Editor {
                 }
                 (title, message, None, dialog_buttons(button_list))
             }
-            Dialog::Message { title, message } => {
+            Dialog::StartupOpenError { title, message } | Dialog::Message { title, message } => {
                 let ok = btn("dialog-error-ok", Key::ButtonOk, ButtonKind::Primary).on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_dialog(window, cx);

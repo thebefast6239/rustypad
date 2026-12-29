@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Close the empty window when a startup file error is dismissed. Failed
+  Open commands inside an existing window keep the current document open.
 - Offer rustypad for `.txt` files through Windows Default Apps on request,
   with per-user cleanup through Remove listing or `--uninstall`.
 - Follow installed RustyFiles from standalone launches by default.

@@ -2,6 +2,14 @@
 
 ## Local development — 2026-12-29
 
+Startup file errors now close the launch window on OK, Enter, Escape or
+window close. In-session Open errors still return to the editor. The Windows
+recovery script also checks failed launches while a snapshot awaits restore.
+The earlier binary failed the Enter regression. Patched debug and release builds
+passed all 11 process checks, including Escape on a binary file and Enter
+and native close on a missing file. A separate OK click also exited normally.
+In-session Open was checked by code review only.
+
 The release remains 0.1.1. Development builds support opt-in Windows `.txt`
 registration, `--uninstall` and standalone following of the installed look.
 The [separate RustyFiles patch](../integration/) adds an Add-ons page and
@@ -25,7 +33,7 @@ The patch passed forward and reverse application checks. In a separate
 redirected Windows profile, an unflagged standalone launch picked up the
 installed look file's language and changed its title from Russian to English
 live. A full before/after palette comparison was inconclusive.
-The development checkout passed `check.bat`, 8/8 recovery checks, and
+Before the startup fix, the development checkout passed `check.bat`, 8/8 recovery checks, and
 131 executed Rust tests (142 reported; 11 symlink cases skipped with Windows
 error 1314). The offline catalog transformation was exercised in Windows
 PowerShell 5.1 and PowerShell 7. See
