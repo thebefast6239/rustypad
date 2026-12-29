@@ -8,6 +8,7 @@
 //! - [`file_io`] reads and writes text files conservatively and atomically.
 //! - [`document`] keeps document metadata and cursor helpers.
 //! - [`find`] implements literal Unicode-aware find and replace planning.
+//! - [`fonts`] resolves editor font families and sizes and the font picker rows.
 //! - [`encodings`] detects, decodes and encodes UTF-8, UTF-16 and legacy Windows code pages.
 //! - [`settings`] persists the few user preferences outside the add-on folder.
 //! - [`look`] parses, resolves and watches RustyFiles' `look.json`.
@@ -29,6 +30,7 @@ pub mod encodings;
 pub mod file_dialog;
 pub mod file_io;
 pub mod find;
+pub mod fonts;
 pub mod i18n;
 pub mod look;
 pub mod materials;

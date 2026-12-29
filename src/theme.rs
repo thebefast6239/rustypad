@@ -19,6 +19,7 @@ use gpui::{App, Hsla, Rgba, SharedString, WindowAppearance, font};
 use gpui_component::{Theme, ThemeMode};
 
 use crate::cli::RequestedTheme;
+use crate::fonts;
 use crate::look::{GlassValues, LookColor, LookColors, LookFile, MaterialName, ThemeName};
 use crate::settings::{AppearanceMode, Settings, ThemeSetting};
 
@@ -570,13 +571,14 @@ impl Palette {
     }
 }
 
-/// Fonts resolved once (and again when `look.json` changes the family).
+/// Fonts resolved once (and again when `look.json` or an editor override
+/// changes the active family).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fonts {
     /// Interface family.
     pub ui: SharedString,
-    /// Editor family (monospace).
-    pub mono: SharedString,
+    /// Editor (document text) family.
+    pub editor: SharedString,
 }
 
 fn installed(cx: &App, choices: &[&str]) -> Option<SharedString> {
@@ -593,10 +595,15 @@ fn installed(cx: &App, choices: &[&str]) -> Option<SharedString> {
     None
 }
 
-/// Picks the interface font requested by RustyFiles when installed, otherwise
-/// the ecosystem fonts, falling back to GPUI's system UI font. The editor keeps
-/// a dedicated monospace family so documents stay comfortably readable.
-pub fn resolve_fonts(cx: &App, requested_ui: Option<&str>) -> Fonts {
+/// Picks the interface and editor font families against the installed fonts.
+///
+/// The interface family follows `requested_ui` (RustyFiles' look font) when
+/// installed, then the ecosystem UI fonts, falling back to GPUI's system UI
+/// font. The editor family follows [`fonts::editor_font_choices`]: an explicit
+/// override when given, otherwise the look font (the default "follow
+/// RustyFiles" behavior), then the monospace fallback chain and finally GPUI's
+/// system UI font.
+pub fn resolve_fonts(cx: &App, requested_ui: Option<&str>, override_editor: Option<&str>) -> Fonts {
     let mut ui_choices: Vec<&str> = Vec::new();
     if let Some(name) = requested_ui.filter(|name| !name.trim().is_empty()) {
         ui_choices.push(name.trim());
@@ -606,26 +613,20 @@ pub fn resolve_fonts(cx: &App, requested_ui: Option<&str>) -> Fonts {
     } else {
         ui_choices.extend(["Inter", "SF Pro Text", "Segoe UI", "Noto Sans"]);
     }
-    let ui = installed(cx, &ui_choices).unwrap_or_else(|| ".SystemUIFont".into());
-    let mono_choices: &[&str] = if cfg!(windows) {
-        &["Cascadia Mono", "Cascadia Code", "Consolas", "Courier New"]
-    } else {
-        &[
-            "JetBrains Mono",
-            "Menlo",
-            "DejaVu Sans Mono",
-            "Liberation Mono",
-        ]
-    };
-    let mono = installed(cx, mono_choices).unwrap_or_else(|| ".SystemUIFont".into());
-    Fonts { ui, mono }
+    let ui = installed(cx, &ui_choices).unwrap_or_else(|| fonts::SYSTEM_UI_FONT.into());
+    let editor_choices = fonts::editor_font_choices(requested_ui, override_editor, cfg!(windows));
+    let editor_refs: Vec<&str> = editor_choices.iter().map(String::as_str).collect();
+    let editor = installed(cx, &editor_refs).unwrap_or_else(|| fonts::SYSTEM_UI_FONT.into());
+    Fonts { ui, editor }
 }
 
 /// Applies the active palette to gpui-component's text editor engine.
 ///
-/// Only the editing surface is used from gpui-component; every pixel of chrome
-/// is drawn by rustypad itself from the same [`Palette`].
-pub fn apply_component_theme(cx: &mut App, palette: &Palette, fonts: &Fonts) {
+/// `editor_px` is the effective document text size in logical pixels (see
+/// [`fonts::editor_px`]). Only the editing surface is used from
+/// gpui-component; every pixel of chrome is drawn by rustypad itself from the
+/// same [`Palette`].
+pub fn apply_component_theme(cx: &mut App, palette: &Palette, fonts: &Fonts, editor_px: f32) {
     let mode = if palette.dark {
         ThemeMode::Dark
     } else {
@@ -635,9 +636,9 @@ pub fn apply_component_theme(cx: &mut App, palette: &Palette, fonts: &Fonts) {
     Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
         theme.font_family = fonts.ui.clone();
-        theme.mono_font_family = fonts.mono.clone();
+        theme.mono_font_family = fonts.editor.clone();
         theme.font_size = gpui::px(13. * scale);
-        theme.mono_font_size = gpui::px(15. * scale);
+        theme.mono_font_size = gpui::px(editor_px);
         theme.radius = gpui::px(6. * scale);
         theme.radius_lg = gpui::px(10. * scale);
         theme.focus_ring = false;
@@ -1055,6 +1056,17 @@ mod tests {
             }
             assert_ne!(p.text, p.text_secondary);
         }
+    }
+
+    #[test]
+    fn editor_family_follows_look_font_unless_overridden() {
+        let follow = fonts::editor_font_choices(Some("Verdana"), None, true);
+        assert_eq!(follow[0], "Verdana");
+        let override_choices = fonts::editor_font_choices(Some("Verdana"), Some("Consolas"), true);
+        assert_eq!(override_choices[0], "Consolas");
+        let fallback = fonts::editor_font_choices(None, None, true);
+        assert_eq!(fallback[0], "Cascadia Mono");
+        assert_eq!(fallback.last().map(String::as_str), Some(".SystemUIFont"));
     }
 
     #[test]

@@ -29,6 +29,7 @@ use crate::file_io::{
     read_text_file_with_encoding_cancellable, same_file_path, write_text_file,
 };
 use crate::find::{self, FindOptions, FindResult, MatchRange};
+use crate::fonts::{self, FontListRow};
 use crate::i18n::{self, Key, Language};
 use crate::look::{self, LookColor, LookEvent, LookWatcher};
 use crate::materials::{Materials, PollOutcome, hwnd_of};
@@ -55,7 +56,6 @@ pub const FIND_CONTROLS_CONTEXT: &str = "rustypadFindControls";
 const TOPBAR_HEIGHT: f32 = 40.0;
 const STATUSBAR_HEIGHT: f32 = 28.0;
 const BASE_UI_SIZE: f32 = 12.5;
-const BASE_EDITOR_SIZE: f32 = 15.0;
 const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 const LOOK_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const RECOVERY_DEBOUNCE: Duration = Duration::from_millis(900);
@@ -236,6 +236,7 @@ enum MenuAction {
     ToggleWordWrap,
     AppearanceFollowRustyFiles,
     AppearanceLocal(ThemeSetting),
+    EditorFont,
     #[cfg(windows)]
     TextDefaults,
     About,
@@ -406,6 +407,9 @@ enum Dialog {
         options: FindOptions,
         count: usize,
     },
+    /// Marker for the Editor Font dialog; its live state lives in
+    /// `Editor::font_dialog` because it owns an input entity.
+    EditorFont,
     #[cfg(windows)]
     TextDefaults,
     About,
@@ -738,6 +742,59 @@ impl FindState {
     }
 }
 
+/// Number of font rows visible at once in the Editor Font dialog list window.
+const FONT_LIST_VISIBLE_ROWS: usize = 6;
+
+/// Live state of the modal Editor Font dialog. It owns the search field
+/// entity and its subscription, so closing the dialog drops both.
+struct FontDialogState {
+    /// `false` = Follow RustyFiles, `true` = custom family/size override.
+    custom: bool,
+    /// Currently chosen custom family (preview + applied value).
+    family: String,
+    /// Currently chosen custom size in pixels (dialog range 9..=32).
+    size: u16,
+    /// Whether the user explicitly changed the custom family or size in this
+    /// dialog session. Until then, switching to Custom reseeds the values from
+    /// the current follow typography (so a live look change is not stale).
+    custom_edited: bool,
+    /// Current text of the font search field.
+    filter: String,
+    /// Rows for the current filter and installed font list.
+    rows: Vec<FontListRow>,
+    /// Highlighted row index in `rows` (always a font row when `Some`).
+    selected_row: Option<usize>,
+    /// First visible row of the fixed-height list window.
+    scroll_start: usize,
+    /// Single-line font search field created when the dialog opens.
+    filter_input: Entity<InputState>,
+    /// Effective editor family while following RustyFiles.
+    follow_family: String,
+    /// Effective editor size in pixels while following RustyFiles.
+    follow_px: f32,
+    /// Installed font families cached when the dialog opened.
+    installed: Vec<String>,
+    /// Keeps the filter field's input events connected while the dialog exists.
+    _subscription: Subscription,
+}
+
+impl FontDialogState {
+    /// Recomputes the visible window start from the highlighted row.
+    fn sync_window(&mut self) {
+        let selected = self.selected_row.unwrap_or(0);
+        let range = fonts::font_list_window(selected, FONT_LIST_VISIBLE_ROWS, self.rows.len());
+        self.scroll_start = range.start;
+    }
+}
+
+/// Cloned font family name from a list row, or `None` for header rows.
+fn font_row_name(row: Option<&FontListRow>) -> Option<String> {
+    match row {
+        Some(FontListRow::Font(name)) => Some(name.clone()),
+        _ => None,
+    }
+}
+
 /// One open document tab. The editor entity stays alive (and preserves its
 /// cursor, selection, scroll position and undo history) while the tab is
 /// inactive; only the active tab is rendered.
@@ -804,6 +861,12 @@ pub struct Editor {
     startup: StartupOptions,
     appearance: ResolvedAppearance,
     fonts: Fonts,
+    /// Editor family override used for the current `fonts` resolution.
+    resolved_editor_override: Option<String>,
+    /// Editor size override used for the last component-theme application.
+    resolved_editor_size: Option<u16>,
+    /// State of the open Editor Font dialog, if any.
+    font_dialog: Option<FontDialogState>,
     language: Language,
     system_accent: Option<LookColor>,
     materials: Materials,
@@ -905,6 +968,8 @@ impl Editor {
             state.appearance.black(),
         );
 
+        let initial_editor_override = state.settings.editor_font.clone();
+        let initial_editor_size = state.settings.editor_font_size;
         let mut this = Self {
             tabs: Vec::new(),
             active: TabId(0),
@@ -922,6 +987,9 @@ impl Editor {
             startup: state.startup,
             appearance: state.appearance,
             fonts: state.fonts,
+            resolved_editor_override: initial_editor_override,
+            resolved_editor_size: initial_editor_size,
+            font_dialog: None,
             language: state.language,
             system_accent: state.system_accent,
             materials,
@@ -970,7 +1038,9 @@ impl Editor {
 
         this.sync_window_title(window);
         let palette = this.palette();
-        theme::apply_component_theme(cx, &palette, &this.fonts);
+        let editor_px =
+            fonts::editor_px(this.settings.editor_font_size, this.appearance.text_percent);
+        theme::apply_component_theme(cx, &palette, &this.fonts, editor_px);
 
         if let Some(generation) = initial_glass {
             this.start_glass_poll(window, cx, generation);
@@ -992,8 +1062,9 @@ impl Editor {
     }
 
     /// Re-resolves the appearance from the current look file, local settings,
-    /// system state and command-line request. Does nothing when the result is
-    /// identical, so unchanged `look.json` content never repaints the window.
+    /// system state and command-line request. Does nothing when the result and
+    /// the editor typography overrides are unchanged, so unchanged
+    /// `look.json` content never repaints the window.
     fn recompute_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let look_file = self.look.last_good().cloned();
         let system_dark = theme::system_is_dark(window.appearance());
@@ -1005,42 +1076,96 @@ impl Editor {
             system_is_dark: system_dark,
             system_accent: self.system_accent,
         });
-        if next == self.appearance {
+        let appearance_changed = next != self.appearance;
+        let editor_override_changed = self.settings.editor_font != self.resolved_editor_override;
+        let editor_size_changed = self.settings.editor_font_size != self.resolved_editor_size;
+        if !appearance_changed && !editor_override_changed && !editor_size_changed {
             return;
         }
-        let font_changed = next.font != self.appearance.font;
-        let previous_language = self.language;
-        self.appearance = next;
-        self.language = i18n::resolve_language(
-            self.appearance.language_request.as_deref(),
-            i18n::system_language(),
-        );
-        if self.language != previous_language {
+        let font_changed = appearance_changed && next.font != self.appearance.font;
+        let language_changed = if appearance_changed {
+            let previous_language = self.language;
+            self.appearance = next;
+            self.language = i18n::resolve_language(
+                self.appearance.language_request.as_deref(),
+                i18n::system_language(),
+            );
+            self.language != previous_language
+        } else {
+            false
+        };
+        if language_changed {
             self.refresh_find_placeholders(window, cx);
+            self.refresh_font_dialog_placeholder(window, cx);
         }
-        if font_changed {
-            self.fonts = theme::resolve_fonts(cx, Some(&self.appearance.font));
+        if font_changed || editor_override_changed {
+            self.fonts = theme::resolve_fonts(
+                cx,
+                Some(&self.appearance.font),
+                self.settings.editor_font.as_deref(),
+            );
+            self.resolved_editor_override = self.settings.editor_font.clone();
         }
-        let generation = self.materials.sync(
-            window,
-            self.appearance.material,
-            self.appearance.dark(),
-            self.appearance.glass,
-            self.appearance.black(),
-        );
-        match generation {
-            Some(generation) => {
-                if self.glass_poll_generation != Some(generation) {
-                    self.start_glass_poll(window, cx, generation);
+        if appearance_changed {
+            let generation = self.materials.sync(
+                window,
+                self.appearance.material,
+                self.appearance.dark(),
+                self.appearance.glass,
+                self.appearance.black(),
+            );
+            match generation {
+                Some(generation) => {
+                    if self.glass_poll_generation != Some(generation) {
+                        self.start_glass_poll(window, cx, generation);
+                    }
                 }
+                None => self.glass_poll_generation = None,
             }
-            None => self.glass_poll_generation = None,
         }
+        if appearance_changed && self.font_dialog.is_some() {
+            let follow_family = if font_changed {
+                theme::resolve_fonts(cx, Some(&self.appearance.font), None)
+                    .editor
+                    .to_string()
+            } else {
+                self.font_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.follow_family.clone())
+                    .unwrap_or_default()
+            };
+            let follow_px = fonts::editor_px(None, self.appearance.text_percent);
+            if let Some(dialog) = self.font_dialog.as_mut() {
+                dialog.follow_family = follow_family;
+                dialog.follow_px = follow_px;
+            }
+        }
+        self.resolved_editor_size = self.settings.editor_font_size;
         let palette = self.palette();
-        theme::apply_component_theme(cx, &palette, &self.fonts);
-        self.sync_window_title(window);
-        self.ensure_active_tab_visible(window);
+        let editor_px =
+            fonts::editor_px(self.settings.editor_font_size, self.appearance.text_percent);
+        theme::apply_component_theme(cx, &palette, &self.fonts, editor_px);
+        if appearance_changed {
+            self.sync_window_title(window);
+            self.ensure_active_tab_visible(window);
+        }
         cx.notify();
+    }
+
+    /// Updates the Editor Font dialog's search placeholder after a language
+    /// change (the dialog can stay open while `look.json` changes).
+    fn refresh_font_dialog_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self
+            .font_dialog
+            .as_ref()
+            .map(|dialog| dialog.filter_input.clone())
+        else {
+            return;
+        };
+        let placeholder = i18n::text(self.language, Key::EditorFontSearch);
+        input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx);
+        });
     }
 
     fn start_look_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1080,7 +1205,11 @@ impl Editor {
                         }
                     ) {
                         let palette = this.palette();
-                        theme::apply_component_theme(cx, &palette, &this.fonts);
+                        let editor_px = fonts::editor_px(
+                            this.settings.editor_font_size,
+                            this.appearance.text_percent,
+                        );
+                        theme::apply_component_theme(cx, &palette, &this.fonts, editor_px);
                         cx.notify();
                     }
                     let active = this.materials.is_glass_active(generation);
@@ -4044,6 +4173,217 @@ impl Editor {
         cx.notify();
     }
 
+    // ------------------------------------------------------------ editor font dialog
+
+    /// Opens the modal Editor Font dialog, seeded from the current effective
+    /// editor typography and the installed font families.
+    fn open_font_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.picker_busy {
+            return;
+        }
+        let installed = cx.text_system().all_font_names();
+        let follow_family = theme::resolve_fonts(cx, Some(&self.appearance.font), None)
+            .editor
+            .to_string();
+        let follow_px = fonts::editor_px(None, self.appearance.text_percent);
+        let effective_family = self.fonts.editor.to_string();
+        let effective_px =
+            fonts::editor_px(self.settings.editor_font_size, self.appearance.text_percent);
+        let size = fonts::dialog_size_from_px(effective_px);
+        let rows = fonts::build_font_rows(&installed, fonts::MONO_FALLBACKS, "");
+        let selected_row = fonts::row_for_family(&rows, &effective_family);
+        let custom =
+            self.settings.editor_font.is_some() || self.settings.editor_font_size.is_some();
+        let placeholder = i18n::text(self.language, Key::EditorFontSearch);
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(
+            &filter_input,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
+                this.on_font_filter_event(state, event, window, cx);
+            },
+        );
+        let mut font_dialog = FontDialogState {
+            custom,
+            family: effective_family,
+            size,
+            custom_edited: false,
+            filter: String::new(),
+            rows,
+            selected_row,
+            scroll_start: 0,
+            filter_input,
+            follow_family,
+            follow_px,
+            installed,
+            _subscription: subscription,
+        };
+        font_dialog.sync_window();
+        self.font_dialog = Some(font_dialog);
+        self.open_dialog(Dialog::EditorFont, window, cx);
+    }
+
+    /// Rebuilds the font list when the search field changes. Enter while the
+    /// search field is focused picks the first visible result instead of
+    /// applying the dialog.
+    fn on_font_filter_event(
+        &mut self,
+        state: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.dialog, Some(Dialog::EditorFont)) {
+            return;
+        }
+        match event {
+            InputEvent::Change => {
+                let Some(dialog) = self.font_dialog.as_mut() else {
+                    return;
+                };
+                dialog.filter = state.read(cx).value().to_string();
+                let filter = dialog.filter.clone();
+                dialog.rows =
+                    fonts::build_font_rows(&dialog.installed, fonts::MONO_FALLBACKS, &filter);
+                // Mere filtering never auto-selects a different family: the
+                // highlight stays on the chosen family only while it remains
+                // visible, otherwise it clears until Enter/click/arrows pick.
+                dialog.selected_row = fonts::row_for_family(&dialog.rows, &dialog.family);
+                dialog.sync_window();
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                self.select_first_font_row(cx);
+            }
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
+    /// Chooses the first selectable font row in the current list (if any).
+    fn select_first_font_row(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.font_dialog.as_mut() else {
+            return;
+        };
+        let Some(index) = fonts::first_font_row(&dialog.rows) else {
+            return;
+        };
+        let Some(name) = font_row_name(dialog.rows.get(index)) else {
+            return;
+        };
+        dialog.family = name;
+        dialog.selected_row = Some(index);
+        dialog.custom_edited = true;
+        dialog.sync_window();
+        cx.notify();
+    }
+
+    /// Chooses a font row from a click or keyboard selection.
+    fn select_font_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.font_dialog.as_mut() else {
+            return;
+        };
+        let Some(name) = font_row_name(dialog.rows.get(index)) else {
+            return;
+        };
+        dialog.family = name;
+        dialog.selected_row = Some(index);
+        dialog.custom_edited = true;
+        dialog.sync_window();
+        window.focus(&self.dialog_focus, cx);
+        cx.notify();
+    }
+
+    /// Selects the Follow RustyFiles or Custom mode row. Until the user edits
+    /// the custom typography, entering Custom reseeds it from the current
+    /// follow values so a live look change is never shown stale.
+    fn select_font_mode(&mut self, custom: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.font_dialog.as_mut() else {
+            return;
+        };
+        if dialog.custom != custom {
+            dialog.custom = custom;
+            if custom && !dialog.custom_edited {
+                let (family, size) = fonts::dialog_seed(
+                    false,
+                    &dialog.follow_family,
+                    dialog.follow_px,
+                    &dialog.family,
+                    dialog.size,
+                );
+                dialog.family = family;
+                dialog.size = size;
+                dialog.rows = fonts::build_font_rows(
+                    &dialog.installed,
+                    fonts::MONO_FALLBACKS,
+                    &dialog.filter,
+                );
+                dialog.selected_row = fonts::row_for_family(&dialog.rows, &dialog.family);
+            }
+            dialog.sync_window();
+        }
+        window.focus(&self.dialog_focus, cx);
+        cx.notify();
+    }
+
+    /// Moves the custom font size one step within the dialog range.
+    fn step_font_size(&mut self, increment: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.font_dialog.as_mut() else {
+            return;
+        };
+        let next = if increment {
+            dialog.size.saturating_add(1).min(fonts::DIALOG_MAX_SIZE)
+        } else {
+            dialog.size.saturating_sub(1).max(fonts::DIALOG_MIN_SIZE)
+        };
+        dialog.size = next;
+        dialog.custom_edited = true;
+        window.focus(&self.dialog_focus, cx);
+        cx.notify();
+    }
+
+    /// Up/Down navigation inside the Editor Font dialog's custom font list.
+    fn move_font_dialog_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(dialog) = self.font_dialog.as_mut() else {
+            return;
+        };
+        if !dialog.custom {
+            return;
+        }
+        let Some(index) = fonts::next_font_row_selection(&dialog.rows, dialog.selected_row, down)
+        else {
+            return;
+        };
+        let Some(name) = font_row_name(dialog.rows.get(index)) else {
+            return;
+        };
+        dialog.family = name;
+        dialog.selected_row = Some(index);
+        dialog.custom_edited = true;
+        dialog.sync_window();
+        cx.notify();
+    }
+
+    /// Applies the Editor Font dialog: saves the chosen override (or clears
+    /// both overrides for Follow RustyFiles), refreshes the live typography and
+    /// closes the dialog with focus back in the editor.
+    fn apply_font_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.font_dialog.as_ref() else {
+            self.close_dialog(window, cx);
+            return;
+        };
+        let (editor_font, editor_font_size) =
+            fonts::apply_choice(dialog.custom, &dialog.family, dialog.size);
+        if dialog.custom && (editor_font.is_none() || editor_font_size.is_none()) {
+            // Invalid custom values cannot be applied; keep the dialog open.
+            return;
+        }
+        self.settings.editor_font = editor_font;
+        self.settings.editor_font_size = editor_font_size;
+        self.settings.save();
+        self.recompute_appearance(window, cx);
+        self.close_dialog(window, cx);
+    }
+
     // ------------------------------------------------------------ basic helpers
 
     fn can_use_document_actions(&self) -> bool {
@@ -4078,6 +4418,9 @@ impl Editor {
     }
 
     fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(dialog, Dialog::EditorFont) {
+            self.font_dialog = None;
+        }
         self.open_menu = None;
         self.dialog = Some(dialog);
         window.focus(&self.dialog_focus, cx);
@@ -4086,6 +4429,10 @@ impl Editor {
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.dialog.take() {
+            if matches!(dialog, Dialog::EditorFont) {
+                // Drops the search field entity and its subscription.
+                self.font_dialog = None;
+            }
             if matches!(dialog, Dialog::StartupOpenError { .. }) {
                 self.finish_window_close(window);
                 return;
@@ -5188,6 +5535,22 @@ impl Editor {
             }
             Some(Dialog::ReplaceAll { tab, .. }) => self.replace_all_confirm(tab, window, cx),
             Some(Dialog::Unrepresentable { .. }) => self.close_dialog(window, cx),
+            Some(Dialog::EditorFont) => {
+                // While the search field is focused, Enter picks the first
+                // visible result instead of applying the dialog.
+                let filter_focused = self.font_dialog.as_ref().is_some_and(|dialog| {
+                    dialog
+                        .filter_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                });
+                if filter_focused {
+                    self.select_first_font_row(cx);
+                } else {
+                    self.apply_font_dialog(window, cx);
+                }
+            }
             #[cfg(windows)]
             Some(Dialog::TextDefaults) => self.close_dialog(window, cx),
             Some(Dialog::StartupOpenError { .. } | Dialog::Message { .. } | Dialog::About) => {
@@ -5233,6 +5596,10 @@ impl Editor {
     /// Ambiguous-encoding dialogs start with no selection; Up/Down selects the
     /// last/first candidate, so keyboard users can open without a mouse.
     fn move_dialog_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        if matches!(self.dialog, Some(Dialog::EditorFont)) {
+            self.move_font_dialog_selection(down, cx);
+            return;
+        }
         let Some(dialog) = self.dialog.as_mut() else {
             return;
         };
@@ -5462,6 +5829,7 @@ impl Editor {
             MenuAction::AppearanceLocal(theme) => {
                 self.set_appearance_option(AppearanceMode::Local, Some(theme), window, cx)
             }
+            MenuAction::EditorFont => self.open_font_dialog(window, cx),
             #[cfg(windows)]
             MenuAction::TextDefaults => self.open_dialog(Dialog::TextDefaults, window, cx),
             MenuAction::About => self.open_dialog(Dialog::About, window, cx),
@@ -5676,6 +6044,13 @@ impl Editor {
                     theme_item(i18n::text(l, Key::ThemeDark), ThemeSetting::Dark),
                     theme_item(i18n::text(l, Key::ThemeBlack), ThemeSetting::Black),
                     MenuRow::Separator,
+                    MenuRow::Section(i18n::text(l, Key::SettingsEditor)),
+                    item(
+                        i18n::text(l, Key::ItemEditorFont),
+                        None,
+                        MenuAction::EditorFont,
+                    ),
+                    MenuRow::Separator,
                     #[cfg(windows)]
                     item(
                         i18n::text(l, Key::TextDefaults),
@@ -5747,13 +6122,15 @@ pub fn run() {
             system_is_dark: system_dark,
             system_accent,
         });
-        let fonts = theme::resolve_fonts(cx, Some(&appearance.font));
+        let fonts =
+            theme::resolve_fonts(cx, Some(&appearance.font), settings.editor_font.as_deref());
         let language = i18n::resolve_language(
             appearance.language_request.as_deref(),
             i18n::system_language(),
         );
         let palette = Palette::new(&appearance, false, false);
-        theme::apply_component_theme(cx, &palette, &fonts);
+        let editor_px = fonts::editor_px(settings.editor_font_size, appearance.text_percent);
+        theme::apply_component_theme(cx, &palette, &fonts, editor_px);
         cx.bind_keys(bindings());
 
         let bounds = Bounds::centered(None, size(px(1100.0), px(740.0)), cx);

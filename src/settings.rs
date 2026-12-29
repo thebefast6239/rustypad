@@ -1,9 +1,10 @@
 //! Persistent editor settings stored as JSON in the user's profile.
 //!
 //! rustypad never stores document contents here. Only presentation preferences
-//! (appearance mode, local theme and word wrap) are kept. Appearance defaults
-//! to following RustyFiles' `look.json`; a local theme is an explicit override
-//! the user turns on from the Settings menu.
+//! (appearance mode, local theme, word wrap, line numbers and the optional
+//! editor font/size override) are kept. Appearance defaults to following
+//! RustyFiles' `look.json`; a local theme and editor typography overrides are
+//! explicit choices the user makes from the Settings menu.
 //!
 //! Settings live in `%APPDATA%\rustypad\settings.json` on Windows, outside the
 //! versioned add-on folder so updates and removals never touch them. An earlier
@@ -17,6 +18,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::fonts;
 
 /// Environment variable that overrides the settings directory (for tests).
 pub const CONFIG_DIR_ENV: &str = "RUSTYPAD_CONFIG_DIR";
@@ -70,6 +73,13 @@ pub struct Settings {
     pub theme: ThemeSetting,
     /// Soft-wrap long lines in the editor.
     pub word_wrap: bool,
+    /// Show line numbers in the editor gutter (defaults on for existing files).
+    pub line_numbers: bool,
+    /// Explicit editor font family override; `None` follows RustyFiles' look font.
+    pub editor_font: Option<String>,
+    /// Explicit editor font size in logical pixels (9..=32); `None` follows
+    /// `text_percent`. Out-of-range persisted values normalize to `None`.
+    pub editor_font_size: Option<u16>,
 }
 
 impl Default for Settings {
@@ -78,6 +88,9 @@ impl Default for Settings {
             appearance: AppearanceMode::FollowRustyFiles,
             theme: ThemeSetting::System,
             word_wrap: true,
+            line_numbers: true,
+            editor_font: None,
+            editor_font_size: None,
         }
     }
 }
@@ -106,6 +119,23 @@ impl Settings {
         };
         if let Some(word_wrap) = object.get("word_wrap").and_then(|v| v.as_bool()) {
             settings.word_wrap = word_wrap;
+        }
+        if let Some(line_numbers) = object.get("line_numbers").and_then(|v| v.as_bool()) {
+            settings.line_numbers = line_numbers;
+        }
+        if let Some(editor_font) = object
+            .get("editor_font")
+            .and_then(|v| v.as_str())
+            .and_then(fonts::normalize_override_family)
+        {
+            settings.editor_font = Some(editor_font);
+        }
+        if let Some(size) = object
+            .get("editor_font_size")
+            .and_then(|v| v.as_u64())
+            .and_then(|size| u16::try_from(size).ok())
+        {
+            settings.editor_font_size = fonts::normalize_override_size(size);
         }
         if let Some(theme) = object
             .get("theme")
@@ -337,6 +367,9 @@ mod tests {
         assert_eq!(settings.appearance, AppearanceMode::FollowRustyFiles);
         assert_eq!(settings.theme, ThemeSetting::System);
         assert!(settings.word_wrap);
+        assert!(settings.line_numbers);
+        assert_eq!(settings.editor_font, None);
+        assert_eq!(settings.editor_font_size, None);
     }
 
     #[test]
@@ -347,12 +380,108 @@ mod tests {
             appearance: AppearanceMode::Local,
             theme: ThemeSetting::Black,
             word_wrap: false,
+            line_numbers: false,
+            editor_font: Some("Cascadia Mono".to_string()),
+            editor_font_size: Some(18),
         };
         settings.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), settings);
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"appearance\": \"local\""));
         assert!(text.contains("\"theme\": \"black\""));
+        assert!(text.contains("\"line_numbers\": false"));
+        assert!(text.contains("\"editor_font\": \"Cascadia Mono\""));
+        assert!(text.contains("\"editor_font_size\": 18"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_011_settings_migrate_to_new_defaults() {
+        let settings = Settings::parse_json(
+            br#"{"appearance":"follow_rusty_files","theme":"system","word_wrap":true}"#,
+        );
+        assert_eq!(settings.appearance, AppearanceMode::FollowRustyFiles);
+        assert_eq!(settings.theme, ThemeSetting::System);
+        assert!(settings.word_wrap);
+        assert!(
+            settings.line_numbers,
+            "existing settings get line numbers ON"
+        );
+        assert_eq!(settings.editor_font, None);
+        assert_eq!(settings.editor_font_size, None);
+    }
+
+    #[test]
+    fn editor_font_overrides_parse_and_invalid_values_fall_back() {
+        let settings = Settings::parse_json(
+            br#"{"line_numbers":false,"editor_font":"  Cascadia Mono  ","editor_font_size":20}"#,
+        );
+        assert!(!settings.line_numbers);
+        assert_eq!(settings.editor_font.as_deref(), Some("Cascadia Mono"));
+        assert_eq!(settings.editor_font_size, Some(20));
+
+        let defaults = Settings::default();
+        for json in [
+            br#"{"line_numbers":"no","editor_font":null,"editor_font_size":null}"#.as_slice(),
+            br#"{"line_numbers":1,"editor_font":"   ","editor_font_size":"20"}"#,
+            br#"{"editor_font":"","editor_font_size":-5}"#,
+            br#"{"editor_font":"bad\nfont","editor_font_size":0}"#,
+            br#"{"editor_font":"bad\u0007font","editor_font_size":7}"#,
+            br#"{"editor_font":"\tbad\tfont","editor_font_size":99999}"#,
+            br#"{"editor_font_size":33}"#,
+            br#"{"editor_font_size":48}"#,
+        ] {
+            let parsed = Settings::parse_json(json);
+            assert_eq!(parsed.line_numbers, defaults.line_numbers, "{json:?}");
+            assert_eq!(parsed.editor_font, None, "{json:?}");
+            assert_eq!(parsed.editor_font_size, None, "{json:?}");
+        }
+
+        // The GPUI sentinel is never accepted as a persisted override, while
+        // a valid size in the same file is kept.
+        for sentinel in [".SystemUIFont", ".systemuifont", "  .SystemUIFont  "] {
+            let json = format!(r#"{{"editor_font":"{sentinel}","editor_font_size":15}}"#);
+            let parsed = Settings::parse_json(json.as_bytes());
+            assert_eq!(parsed.editor_font, None, "{sentinel:?}");
+            assert_eq!(parsed.editor_font_size, Some(15), "{sentinel:?}");
+        }
+
+        let long = format!(r#"{{"editor_font":"{}"}}"#, "x".repeat(129));
+        assert_eq!(Settings::parse_json(long.as_bytes()).editor_font, None);
+
+        let edge = Settings::parse_json(br#"{"editor_font_size":9,"editor_font":"x"}"#);
+        assert_eq!(edge.editor_font_size, Some(9));
+        let edge = Settings::parse_json(br#"{"editor_font_size":32,"editor_font":"x"}"#);
+        assert_eq!(edge.editor_font_size, Some(32));
+
+        // Previously valid 8 px and 33..=48 px overrides now fall back to
+        // following the look typography.
+        for old in [8u16, 33, 40, 48] {
+            let json = format!(r#"{{"editor_font_size":{old}}}"#);
+            assert_eq!(Settings::parse_json(json.as_bytes()).editor_font_size, None);
+        }
+    }
+
+    #[test]
+    fn editor_font_overrides_survive_save_and_load() {
+        let dir = temp_dir("font-overrides");
+        let path = dir.join("settings.json");
+        let settings = Settings {
+            editor_font: Some("Consolas".to_string()),
+            editor_font_size: Some(22),
+            ..Settings::default()
+        };
+        settings.save_to(&path).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.editor_font.as_deref(), Some("Consolas"));
+        assert_eq!(loaded.editor_font_size, Some(22));
+        assert!(loaded.line_numbers);
+
+        let reset = Settings::default();
+        reset.save_to(&path).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.editor_font, None);
+        assert_eq!(loaded.editor_font_size, None);
         let _ = fs::remove_dir_all(&dir);
     }
 

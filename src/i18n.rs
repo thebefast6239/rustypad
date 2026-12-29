@@ -134,6 +134,34 @@ pub enum Key {
     SettingsFollow,
     /// Local theme section header.
     SettingsLocalTheme,
+    /// Editor settings section header.
+    SettingsEditor,
+    /// Editor Font menu item.
+    ItemEditorFont,
+    /// Editor Font dialog title.
+    EditorFontTitle,
+    /// Editor Font dialog scope note.
+    EditorFontScopeNote,
+    /// Editor Font dialog custom mode label.
+    EditorFontCustom,
+    /// Editor Font dialog family label.
+    EditorFontFamily,
+    /// Editor Font dialog search placeholder.
+    EditorFontSearch,
+    /// Font list recommended section header.
+    EditorFontRecommended,
+    /// Font list all-fonts section header.
+    EditorFontAll,
+    /// Font list no-matches message.
+    EditorFontNoMatches,
+    /// Editor Font dialog size label.
+    EditorFontSize,
+    /// Editor Font dialog preview label.
+    EditorFontPreview,
+    /// Editor Font dialog sample text.
+    EditorFontSample,
+    /// Apply button.
+    ButtonApply,
     /// System theme.
     ThemeSystem,
     /// Light theme.
@@ -330,6 +358,20 @@ impl Key {
         Key::SettingsAppearance,
         Key::SettingsFollow,
         Key::SettingsLocalTheme,
+        Key::SettingsEditor,
+        Key::ItemEditorFont,
+        Key::EditorFontTitle,
+        Key::EditorFontScopeNote,
+        Key::EditorFontCustom,
+        Key::EditorFontFamily,
+        Key::EditorFontSearch,
+        Key::EditorFontRecommended,
+        Key::EditorFontAll,
+        Key::EditorFontNoMatches,
+        Key::EditorFontSize,
+        Key::EditorFontPreview,
+        Key::EditorFontSample,
+        Key::ButtonApply,
         Key::ThemeSystem,
         Key::ThemeLight,
         Key::ThemeDark,
@@ -502,6 +544,38 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, SettingsFollow) => "Следовать за RustyFiles",
         (En, SettingsLocalTheme) => "Local theme",
         (Ru, SettingsLocalTheme) => "Локальная тема",
+        (En, SettingsEditor) => "Editor",
+        (Ru, SettingsEditor) => "Редактор",
+        (En, ItemEditorFont) => "Editor Font…",
+        (Ru, ItemEditorFont) => "Шрифт редактора…",
+        (En, EditorFontTitle) => "Editor font",
+        (Ru, EditorFontTitle) => "Шрифт редактора",
+        (En, EditorFontScopeNote) => {
+            "Affects document text only. Interface font and size still follow RustyFiles."
+        }
+        (Ru, EditorFontScopeNote) => {
+            "Меняет только текст документов. Шрифт и размер интерфейса по-прежнему следуют за RustyFiles."
+        }
+        (En, EditorFontCustom) => "Custom",
+        (Ru, EditorFontCustom) => "Свой шрифт",
+        (En, EditorFontFamily) => "Font",
+        (Ru, EditorFontFamily) => "Шрифт",
+        (En, EditorFontSearch) => "Search installed fonts",
+        (Ru, EditorFontSearch) => "Поиск установленных шрифтов",
+        (En, EditorFontRecommended) => "Recommended for editing",
+        (Ru, EditorFontRecommended) => "Рекомендуемые для текста",
+        (En, EditorFontAll) => "All fonts",
+        (Ru, EditorFontAll) => "Все шрифты",
+        (En, EditorFontNoMatches) => "No fonts match your search.",
+        (Ru, EditorFontNoMatches) => "Шрифты не найдены.",
+        (En, EditorFontSize) => "Size",
+        (Ru, EditorFontSize) => "Размер",
+        (En, EditorFontPreview) => "Preview",
+        (Ru, EditorFontPreview) => "Образец",
+        (En, EditorFontSample) => "The quick brown fox. Съешь же ещё этих мягких булок. 0123456789",
+        (Ru, EditorFontSample) => "The quick brown fox. Съешь же ещё этих мягких булок. 0123456789",
+        (En, ButtonApply) => "Apply",
+        (Ru, ButtonApply) => "Применить",
         (En, ThemeSystem) => "System",
         (Ru, ThemeSystem) => "Системная",
         (En, ThemeLight) => "Light",
@@ -913,6 +987,20 @@ pub fn replace_all_message(language: Language, count: usize, name: &str) -> Stri
             )
         }
     }
+}
+
+/// Summary of the effective editor font while following RustyFiles:
+/// `Current: Segoe UI Variable Text, 15 px` / `Сейчас: Segoe UI Variable Text, 15 px`.
+pub fn editor_font_summary(language: Language, family: &str, px: u32) -> String {
+    match language {
+        Language::En => format!("Current: {family}, {px} px"),
+        Language::Ru => format!("Сейчас: {family}, {px} px"),
+    }
+}
+
+/// Format for an editor font size value: `15 px` (same in both languages).
+pub fn editor_font_px(px: u32) -> String {
+    format!("{px} px")
 }
 
 /// Short localized description for an encoding in a chooser row.
@@ -1553,5 +1641,55 @@ mod tests {
         let ru_twenty_one = replace_all_message(Language::Ru, 21, name);
         assert!(ru_twenty_one.contains("21 совпадение"));
         assert_ne!(ru_one, en_one);
+    }
+
+    #[test]
+    fn editor_font_dialog_strings_are_localized() {
+        for key in [
+            Key::SettingsEditor,
+            Key::ItemEditorFont,
+            Key::EditorFontTitle,
+            Key::EditorFontScopeNote,
+            Key::EditorFontCustom,
+            Key::EditorFontFamily,
+            Key::EditorFontSearch,
+            Key::EditorFontRecommended,
+            Key::EditorFontAll,
+            Key::EditorFontNoMatches,
+            Key::EditorFontSize,
+            Key::EditorFontPreview,
+            Key::ButtonApply,
+        ] {
+            assert!(!text(Language::En, key).trim().is_empty(), "{key:?}");
+            assert!(!text(Language::Ru, key).trim().is_empty(), "{key:?}");
+            assert_ne!(text(Language::En, key), text(Language::Ru, key), "{key:?}");
+        }
+        assert_eq!(text(Language::En, Key::SettingsEditor), "Editor");
+        assert_eq!(text(Language::Ru, Key::SettingsEditor), "Редактор");
+        assert_eq!(text(Language::En, Key::ItemEditorFont), "Editor Font…");
+        assert_eq!(text(Language::Ru, Key::ItemEditorFont), "Шрифт редактора…");
+        assert_eq!(text(Language::En, Key::ButtonApply), "Apply");
+        assert_eq!(text(Language::Ru, Key::ButtonApply), "Применить");
+
+        let sample_en = text(Language::En, Key::EditorFontSample);
+        let sample_ru = text(Language::Ru, Key::EditorFontSample);
+        assert_eq!(
+            sample_en, sample_ru,
+            "sample text is the same in both languages"
+        );
+        assert!(sample_en.contains("The quick brown fox."));
+        assert!(sample_en.contains("Съешь же ещё этих мягких булок."));
+        assert!(sample_en.contains("0123456789"));
+
+        assert_eq!(
+            editor_font_summary(Language::En, "Consolas", 15),
+            "Current: Consolas, 15 px"
+        );
+        assert_eq!(
+            editor_font_summary(Language::Ru, "Consolas", 15),
+            "Сейчас: Consolas, 15 px"
+        );
+        assert_eq!(editor_font_px(15), "15 px");
+        assert_eq!(editor_font_px(9), "9 px");
     }
 }
