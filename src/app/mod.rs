@@ -34,7 +34,8 @@ use crate::i18n::{self, Key, Language};
 use crate::look::{self, LookColor, LookEvent, LookWatcher};
 use crate::materials::{Materials, PollOutcome, hwnd_of};
 use crate::recent::{self, RecentEntry, RecentList};
-use crate::recovery::{self, RecoveryRecord};
+use crate::recovery::{self, ManagerSnapshot, RecoveryRecord};
+use crate::session::{self, SessionRecord};
 use crate::settings::{AppearanceMode, Settings, ThemeSetting};
 use crate::theme::{self, Fonts, Palette, ResolvedAppearance};
 use crate::workspace::{self, OpenDecision};
@@ -61,6 +62,9 @@ const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 const LOOK_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const RECOVERY_DEBOUNCE: Duration = Duration::from_millis(900);
 const RECOVERY_MAX_INTERVAL: Duration = Duration::from_millis(2000);
+/// Quiet period after the last tab, cursor, selection, scroll or path change
+/// before the process's session metadata file is rewritten (best effort).
+const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_millis(2000);
 /// Files larger than this (and within [`MAX_FILE_SIZE`]) are opened through a
 /// loading placeholder tab while a worker thread reads, detects and decodes
 /// them. Smaller files keep the synchronous open path.
@@ -81,6 +85,9 @@ const FIND_DEBOUNCE: Duration = Duration::from_millis(120);
 const FIND_SYNC_THRESHOLD: usize = 2 * 1024 * 1024;
 /// Rows of clearance kept around the current match when scrolling it into view.
 const FIND_REVEAL_MARGIN_ROWS: usize = 1;
+/// Snapshot rows visible at once in the Recovery Snapshots manager (fixed
+/// paging window instead of a scroll handle).
+const RECOVERY_MANAGER_VISIBLE_ROWS: usize = 5;
 
 /// Whether a file of `size` bytes opens through the background loading tab.
 /// Files above [`MAX_FILE_SIZE`] are left to the synchronous read path so the
@@ -118,6 +125,9 @@ actions!(
         DialogCancel,
         DialogUp,
         DialogDown,
+        DialogDelete,
+        DialogDeleteConfirm,
+        RefreshRecoveryManager,
         DismissMenu,
         OpenFind,
         OpenReplace,
@@ -167,6 +177,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", DialogCancel, Some(DIALOG_CONTEXT)),
         KeyBinding::new("up", DialogUp, Some(DIALOG_CONTEXT)),
         KeyBinding::new("down", DialogDown, Some(DIALOG_CONTEXT)),
+        KeyBinding::new("delete", DialogDelete, Some(DIALOG_CONTEXT)),
+        KeyBinding::new("alt-d", DialogDeleteConfirm, Some(DIALOG_CONTEXT)),
+        KeyBinding::new("f5", RefreshRecoveryManager, Some(DIALOG_CONTEXT)),
         // The editor engine binds Ctrl+Z and Ctrl+Y on Windows; add the other
         // common redo chord without replacing any of its navigation keys.
         KeyBinding::new("ctrl-shift-z", Redo, Some("Input")),
@@ -225,6 +238,7 @@ enum MenuAction {
     FileSaveWithEncoding,
     FileSaveAsUtf8,
     FileReopenWithEncoding,
+    OpenRecoverySnapshots,
     FileExit,
     EditUndo,
     EditRedo,
@@ -241,6 +255,7 @@ enum MenuAction {
     AppearanceFollowRustyFiles,
     AppearanceLocal(ThemeSetting),
     EditorFont,
+    ToggleRestoreSession,
     #[cfg(windows)]
     TextDefaults,
     About,
@@ -415,6 +430,10 @@ enum Dialog {
     Recovered {
         record: RecoveryRecord,
     },
+    RecoveryManager,
+    RecoveryDeleteConfirm {
+        record: RecoveryRecord,
+    },
     AmbiguousEncoding {
         path: PathBuf,
         candidates: Vec<DetectionCandidate>,
@@ -462,6 +481,41 @@ enum ButtonKind {
 enum RecoveryDialogError {
     RestoreFailed,
     DiscardFailed,
+}
+
+/// State of the modal Recovery Snapshots manager while `Dialog::RecoveryManager`
+/// (or its delete confirmation) is open.
+struct RecoveryManagerState {
+    entries: Vec<ManagerSnapshot>,
+    selected: Option<usize>,
+    error: Option<Key>,
+    /// First row of the fixed paging window.
+    stack_start: usize,
+}
+
+/// Which localized startup notice applies to session files that were skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionNoticeKind {
+    Missing,
+    Skipped,
+}
+
+/// Structured startup notice listing session files that were not reopened.
+/// The localized text is derived at render time so a language change updates
+/// the strip immediately.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SessionNotice {
+    kind: SessionNoticeKind,
+    names: Vec<String>,
+}
+
+impl SessionNotice {
+    fn text(&self, language: Language) -> String {
+        match self.kind {
+            SessionNoticeKind::Missing => i18n::session_missing_notice(language, &self.names),
+            SessionNoticeKind::Skipped => i18n::session_skipped_notice(language, &self.names),
+        }
+    }
 }
 
 /// Per-tab session state for local recovery snapshots.
@@ -831,6 +885,44 @@ fn font_row_name(row: Option<&FontListRow>) -> Option<String> {
     }
 }
 
+/// Session-relevant editor geometry of one tab. Editor state notifications
+/// also fire on cursor blinking, so the session-save debounce is only
+/// rescheduled when this signature actually changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SessionGeometry {
+    cursor: usize,
+    anchor: Option<usize>,
+    scroll_y_bits: u64,
+}
+
+/// Reads a tab editor's current cursor, selection anchor and scroll offset.
+fn session_geometry_of(state: &TextareaState) -> SessionGeometry {
+    let (range, reversed) = state
+        .selections()
+        .into_iter()
+        .next()
+        .unwrap_or((0..0, false));
+    let cursor = if reversed { range.start } else { range.end };
+    let anchor = if range.is_empty() {
+        None
+    } else if reversed {
+        Some(range.end)
+    } else {
+        Some(range.start)
+    };
+    let scroll_y = state.scroll_y_f64();
+    let scroll_y = if scroll_y.is_finite() && scroll_y < 0.0 {
+        scroll_y
+    } else {
+        0.0
+    };
+    SessionGeometry {
+        cursor,
+        anchor,
+        scroll_y_bits: scroll_y.to_bits(),
+    }
+}
+
 /// One open document tab. The editor entity stays alive (and preserves its
 /// cursor, selection, scroll position and undo history) while the tab is
 /// inactive; only the active tab is rendered.
@@ -840,6 +932,8 @@ struct Tab {
     document: Document,
     modified: bool,
     recovery: RecoveryState,
+    /// Last session-relevant geometry seen for this tab.
+    session_geometry: SessionGeometry,
     /// Present while a large file is loading into this placeholder tab.
     load: Option<TabLoad>,
     /// Large-document modified mode: the document is over
@@ -870,7 +964,6 @@ struct StartupState {
     watcher: LookWatcher,
     recovery_dir: Option<PathBuf>,
     recovery_cleanup_failed: bool,
-    recoverable: Option<RecoveryRecord>,
     system_accent: Option<LookColor>,
 }
 
@@ -920,6 +1013,21 @@ pub struct Editor {
     look: LookWatcher,
     recovery_dir: Option<PathBuf>,
     recovery_stale_cleanup_failed: bool,
+    /// Folder for this process's session metadata file (`<config>/session`).
+    session_dir: Option<PathBuf>,
+    /// Per-process stamp embedded in the canonical session file name.
+    session_stamp: u64,
+    /// Path of this process's own session file after a successful write.
+    session_path: Option<PathBuf>,
+    /// Generation counter for the trailing session-save debounce.
+    session_save_seq: u64,
+    /// Snapshot captured when a window close begins; written synchronously
+    /// when the close succeeds.
+    session_final: Option<SessionRecord>,
+    /// Guards against writing the close snapshot twice.
+    session_final_written: bool,
+    /// Dismissible startup strip listing session files that were not reopened.
+    session_notice: Option<SessionNotice>,
     /// Snapshot files whose removal failed when their tab was closed. They are
     /// kept here so cleanup stays retried after the tab itself is gone.
     orphan_snapshot_paths: Vec<PathBuf>,
@@ -928,6 +1036,8 @@ pub struct Editor {
     /// itself is gone.
     orphan_sources: Vec<RecoveryRecord>,
     recovery_offered_error: Option<RecoveryDialogError>,
+    /// State of the open Recovery Snapshots manager dialog, if any.
+    recovery_manager: Option<RecoveryManagerState>,
     root_focus: FocusHandle,
     dialog_focus: FocusHandle,
     /// Focus handle for the find panel's non-input controls.
@@ -1026,6 +1136,114 @@ fn open_error_message(language: Language, errors: &[(String, ReadFileError)]) ->
     }
 }
 
+/// Picks the start of the visible paging window so `selected` stays inside a
+/// `visible`-row window, keeping `previous_start` when possible and clamping
+/// to the list length.
+fn recovery_window_start(
+    previous_start: usize,
+    selected: Option<usize>,
+    len: usize,
+    visible: usize,
+) -> usize {
+    if len == 0 || visible == 0 {
+        return 0;
+    }
+    let max_start = len.saturating_sub(visible);
+    let mut start = previous_start.min(max_start);
+    let Some(selected) = selected else {
+        return start;
+    };
+    let selected = selected.min(len - 1);
+    if selected < start {
+        start = selected;
+    } else if selected >= start + visible {
+        start = selected + 1 - visible;
+    }
+    start.min(max_start)
+}
+
+/// Row to select after refreshing (or initially opening) the manager: the same
+/// dead-owner snapshot (matched by pid and stamp) when it is still listed,
+/// otherwise the first dead-owner row. Live rows are never selected.
+fn recovery_selection_after_refresh(
+    entries: &[ManagerSnapshot],
+    previous: Option<(u32, u64)>,
+) -> Option<usize> {
+    if let Some((pid, stamp)) = previous
+        && let Some(index) = entries
+            .iter()
+            .position(|entry| !entry.live && entry.record.pid == pid && entry.record.stamp == stamp)
+    {
+        return Some(index);
+    }
+    entries.iter().position(|entry| !entry.live)
+}
+
+/// Row to select after deleting the row at `previous_index`: the nearest
+/// remaining dead-owner row (preferring the same index or later, then earlier),
+/// or `None` when no dead row remains.
+fn recovery_selection_after_delete(
+    entries: &[ManagerSnapshot],
+    previous_index: usize,
+) -> Option<usize> {
+    if entries.is_empty() {
+        return None;
+    }
+    let len = entries.len();
+    let start = previous_index.min(len - 1);
+    (start..len)
+        .find(|&index| !entries[index].live)
+        .or_else(|| (0..start).rev().find(|&index| !entries[index].live))
+}
+
+/// Moves the manager keyboard selection among dead-owner rows only. Live rows
+/// are skipped; the selection clamps at the first/last dead row. Returns
+/// `None` when the list has no dead row.
+fn move_recovery_selection(
+    entries: &[ManagerSnapshot],
+    current: Option<usize>,
+    down: bool,
+) -> Option<usize> {
+    let len = entries.len();
+    let dead_at = |index: usize| entries.get(index).is_some_and(|entry| !entry.live);
+    let Some(current) = current.filter(|&index| index < len) else {
+        return if down {
+            (0..len).find(|&index| dead_at(index))
+        } else {
+            (0..len).rev().find(|&index| dead_at(index))
+        };
+    };
+    if down {
+        if dead_at(current) {
+            return (current + 1..len)
+                .find(|&index| dead_at(index))
+                .or(Some(current));
+        }
+        (current + 1..len)
+            .find(|&index| dead_at(index))
+            .or_else(|| (0..len).find(|&index| dead_at(index)))
+    } else if dead_at(current) {
+        (0..current)
+            .rev()
+            .find(|&index| dead_at(index))
+            .or(Some(current))
+    } else {
+        (0..current)
+            .rev()
+            .find(|&index| dead_at(index))
+            .or_else(|| (0..len).rev().find(|&index| dead_at(index)))
+    }
+}
+
+/// File name shown for a snapshot: its original file name, or the localized
+/// "Unsaved document" label when the document had no path.
+fn recovery_snapshot_name(language: Language, original_path: Option<&str>) -> String {
+    original_path
+        .and_then(|path| Path::new(path).file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| i18n::text(language, Key::RecoverySnapshotNoPath).to_string())
+}
+
 impl Editor {
     fn new(window: &mut Window, cx: &mut Context<Self>, state: StartupState) -> Self {
         let hwnd = hwnd_of(window);
@@ -1074,9 +1292,17 @@ impl Editor {
             look: state.watcher,
             recovery_dir: state.recovery_dir,
             recovery_stale_cleanup_failed: state.recovery_cleanup_failed,
+            session_dir: Settings::session_dir(),
+            session_stamp: recovery::new_session_stamp(),
+            session_path: None,
+            session_save_seq: 0,
+            session_final: None,
+            session_final_written: false,
+            session_notice: None,
             orphan_snapshot_paths: Vec::new(),
             orphan_sources: Vec::new(),
             recovery_offered_error: None,
+            recovery_manager: None,
             root_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
             find_focus: cx.focus_handle(),
@@ -1104,13 +1330,26 @@ impl Editor {
         let initial = this.create_tab(window, cx);
         this.active = initial;
 
+        // CLI/explicit startup paths take priority over session restore; a
+        // dead session file is left untouched for a later bare launch.
         let startup_paths = this.startup.paths.clone();
         if !startup_paths.is_empty() {
             this.open_paths(&startup_paths, true, window, cx);
-        } else if let Some(record) = state.recoverable {
-            this.open_dialog(Dialog::Recovered { record }, window, cx);
         } else {
-            this.refocus_editor(window, cx);
+            if this.settings.restore_session {
+                this.restore_session_at_startup(window, cx);
+            }
+            // Unsaved text is offered only after session restore, through the
+            // existing recovery dialog, and is never blended into session tabs.
+            let recoverable = this
+                .recovery_dir
+                .as_deref()
+                .and_then(recovery::find_recoverable);
+            if let Some(record) = recoverable {
+                this.open_dialog(Dialog::Recovered { record }, window, cx);
+            } else {
+                this.refocus_editor(window, cx);
+            }
         }
 
         this.sync_window_title(window);
@@ -1499,18 +1738,26 @@ impl Editor {
         ));
         // Cursor and selection movements re-render the status bar position and
         // update the title when this tab is active.
-        subscriptions.push(cx.observe_in(&editor, window, move |this, _, window, cx| {
-            if this.active == id {
-                this.sync_window_title(window);
-            }
-            cx.notify();
-        }));
+        subscriptions.push(
+            cx.observe_in(&editor, window, move |this, observed, window, cx| {
+                // Cursor, selection and scroll changes notify the editor state;
+                // schedule a debounced session metadata refresh only when the
+                // session-relevant geometry actually changed (cursor blinking
+                // also notifies, but must not keep resetting the debounce).
+                this.on_tab_observed(id, &observed, cx);
+                if this.active == id {
+                    this.sync_window_title(window);
+                }
+                cx.notify();
+            }),
+        );
         self.tabs.push(Tab {
             id,
             editor,
             document: Document::untitled(),
             modified: false,
             recovery: RecoveryState::new(),
+            session_geometry: SessionGeometry::default(),
             load: None,
             large_doc: false,
             wrap_forced_off: false,
@@ -1598,6 +1845,7 @@ impl Editor {
                 self.schedule_find_recompute(tab_id, window, cx);
             }
         }
+        self.schedule_session_save(cx);
         cx.notify();
     }
 
@@ -1620,6 +1868,7 @@ impl Editor {
         if find_reschedule {
             self.schedule_find_recompute(tab_id, window, cx);
         }
+        self.schedule_session_save(cx);
         cx.notify();
     }
 
@@ -1767,6 +2016,7 @@ impl Editor {
         } else {
             self.activate_tab(target, window, cx);
         }
+        self.schedule_session_save(cx);
     }
 
     /// Starts reading a large file into a placeholder tab on a background
@@ -2008,6 +2258,7 @@ impl Editor {
                     self.sync_window_title(window);
                     self.refocus_editor(window, cx);
                 }
+                self.schedule_session_save(cx);
                 cx.notify();
                 self.process_open_queue(window, cx);
             }
@@ -2166,6 +2417,13 @@ impl Editor {
         let Some(batch) = self.open_batch.take() else {
             return;
         };
+        if batch.startup {
+            // Write the process's own session early (CLI opens also land here,
+            // with session restore skipped in favor of the explicit paths).
+            self.save_session_now(cx);
+        } else {
+            self.schedule_session_save(cx);
+        }
         if batch.errors.is_empty() {
             self.refocus_editor(window, cx);
             cx.notify();
@@ -2251,6 +2509,299 @@ impl Editor {
             *selected = Some(encoding);
             cx.notify();
         }
+    }
+
+    // ------------------------------------------------------------ session
+
+    /// Restores the newest valid session left by a dead process. Only clean
+    /// disk content of path tabs is reopened; untitled and loading tabs are
+    /// never stored, and unsaved text stays exclusively in recovery snapshots.
+    /// Restore is synchronous and bounded by
+    /// [`session::SESSION_RESTORE_BYTE_BUDGET`]: files beyond the cumulative
+    /// budget are skipped with the skipped notice. Returns `true` when at least
+    /// one tab was restored.
+    fn restore_session_at_startup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(dir) = self.session_dir.clone() else {
+            return false;
+        };
+        let own_pid = std::process::id();
+        let Some((_path, record)) =
+            session::find_restorable(&dir, own_pid, recovery::process_alive)
+        else {
+            return false;
+        };
+        let initial_tab = self.active;
+        let mut restored_ids: Vec<TabId> = Vec::new();
+        let mut restored_by_index: Vec<Option<TabId>> = Vec::new();
+        let mut seen_paths: Vec<PathBuf> = Vec::new();
+        let mut skipped_names: Vec<String> = Vec::new();
+        let mut all_not_found = true;
+        let mut restored_bytes: u64 = 0;
+        let tab_limit = record.tabs.len().min(session::MAX_SESSION_TABS);
+        for entry in record.tabs.iter().take(tab_limit) {
+            let raw = PathBuf::from(&entry.path);
+            let absolute = std::path::absolute(&raw).unwrap_or(raw);
+            if seen_paths
+                .iter()
+                .any(|existing| same_file_path(existing, &absolute))
+            {
+                // A duplicate path never creates a second tab.
+                restored_by_index.push(None);
+                continue;
+            }
+            seen_paths.push(absolute.clone());
+            // Startup restore reads synchronously on the UI thread. Bound the
+            // worst case with a cumulative raw-byte budget: large or numerous
+            // session files beyond it are skipped with the session notice and
+            // can be opened afterwards from recent files or the command line
+            // (background loading during restore is not implemented). Missing
+            // metadata falls through to `read_text_file` so missing-file
+            // wording is preserved.
+            let next_len = std::fs::metadata(&absolute).ok().map(|meta| meta.len());
+            if let Some(next_len) = next_len
+                && !session::session_budget_allows(
+                    restored_bytes,
+                    next_len,
+                    session::SESSION_RESTORE_BYTE_BUDGET,
+                )
+            {
+                all_not_found = false;
+                skipped_names.push(error_file_label(&absolute));
+                restored_by_index.push(None);
+                continue;
+            }
+            match read_text_file(&absolute) {
+                Ok(loaded) => {
+                    let target = if restored_ids.is_empty() {
+                        initial_tab
+                    } else {
+                        self.create_tab(window, cx)
+                    };
+                    // Count only bytes of files that actually restored, using
+                    // the raw length recorded by the read itself.
+                    restored_bytes = restored_bytes.saturating_add(loaded.fingerprint.len);
+                    let (document, text) = Self::document_from_loaded(absolute, loaded);
+                    self.apply_loaded_to_tab(target, document, &text, window, cx);
+                    if let Some(editor) = self.tab(target).map(|tab| tab.editor.clone()) {
+                        let (range, reversed) =
+                            session::clamped_cursor_geometry(&text, entry.cursor, entry.anchor);
+                        let scroll_y = entry.scroll_y;
+                        editor.update(cx, |state, cx| {
+                            if range.is_empty() {
+                                state.set_selected_range(range, cx);
+                            } else {
+                                state.set_selected_range_with_direction(range, reversed, cx);
+                            }
+                            state.set_scroll_y_f64(scroll_y, cx);
+                        });
+                    }
+                    restored_ids.push(target);
+                    restored_by_index.push(Some(target));
+                }
+                Err(error) => {
+                    if !matches!(error, ReadFileError::NotFound(_)) {
+                        all_not_found = false;
+                    }
+                    skipped_names.push(error_file_label(&absolute));
+                    restored_by_index.push(None);
+                }
+            }
+        }
+
+        let active_target = restored_by_index
+            .get(record.active_tab)
+            .copied()
+            .flatten()
+            .or_else(|| restored_ids.last().copied());
+        if let Some(target) = active_target {
+            self.active = target;
+            self.ensure_active_tab_visible(window);
+            self.sync_window_title(window);
+            self.refocus_editor(window, cx);
+        }
+        if !skipped_names.is_empty() {
+            self.session_notice = Some(SessionNotice {
+                kind: if all_not_found {
+                    SessionNoticeKind::Missing
+                } else {
+                    SessionNoticeKind::Skipped
+                },
+                names: skipped_names,
+            });
+        }
+
+        // Consume the restored dead-owner file by exact identity, prune other
+        // dead-owner sessions beyond the newest few, then persist our own state.
+        let _ = session::remove_session_checked(&dir, &record);
+        session::prune_dead_sessions(
+            &dir,
+            session::SESSION_KEEP_DEAD,
+            own_pid,
+            recovery::process_alive,
+        );
+        self.save_session_now(cx);
+        cx.notify();
+        !restored_ids.is_empty()
+    }
+
+    /// Called on every editor state notification for a tab; schedules a
+    /// debounced session metadata save only when the cursor, selection or
+    /// scroll geometry changed.
+    fn on_tab_observed(
+        &mut self,
+        tab_id: TabId,
+        editor: &Entity<TextareaState>,
+        cx: &mut Context<Self>,
+    ) {
+        let geometry = {
+            let state = editor.read(cx);
+            session_geometry_of(state)
+        };
+        let changed = self.tab_mut(tab_id).is_some_and(|tab| {
+            if tab.session_geometry == geometry {
+                false
+            } else {
+                tab.session_geometry = geometry;
+                true
+            }
+        });
+        if changed {
+            self.schedule_session_save(cx);
+        }
+    }
+
+    /// Builds this process's session record from path tabs in strip order.
+    /// Untitled, loading and non-Unicode-path tabs are skipped; document text
+    /// is never read or stored. Returns `None` when no tab has a saved path.
+    fn build_session_record(&self, cx: &App) -> Option<SessionRecord> {
+        let mut tabs = Vec::new();
+        let mut active_index = None;
+        for tab in &self.tabs {
+            if tab.load.is_some() || tabs.len() >= session::MAX_SESSION_TABS {
+                continue;
+            }
+            let Some(path) = tab.document.path.as_ref().and_then(|path| path.to_str()) else {
+                continue;
+            };
+            let state = tab.editor.read(cx);
+            let geometry = session_geometry_of(state);
+            if tab.id == self.active {
+                active_index = Some(tabs.len());
+            }
+            tabs.push(session::SessionTab::new(
+                path,
+                geometry.cursor,
+                geometry.anchor,
+                f64::from_bits(geometry.scroll_y_bits),
+            ));
+        }
+        if tabs.is_empty() {
+            return None;
+        }
+        let active_tab = active_index.unwrap_or(tabs.len() - 1);
+        Some(SessionRecord::new(self.session_stamp, active_tab, tabs))
+    }
+
+    /// Schedules a debounced session metadata write. Only paths, cursor,
+    /// selection and scroll offsets are persisted; failures are silent.
+    fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.restore_session || self.session_dir.is_none() || self.closing {
+            return;
+        }
+        self.session_save_seq = self.session_save_seq.wrapping_add(1);
+        let seq = self.session_save_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SESSION_SAVE_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.session_save_seq == seq && this.settings.restore_session && !this.closing {
+                    this.save_session_now(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Best-effort removal of this process's own session file. Only the exact
+    /// path this process wrote is ever removed.
+    fn remove_own_session_file(&mut self) {
+        if let Some(path) = self.session_path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Writes (or removes) this process's session file now. Best effort:
+    /// failures never surface to the user because this is convenience state.
+    fn save_session_now(&mut self, cx: &mut Context<Self>) {
+        self.session_save_seq = self.session_save_seq.wrapping_add(1);
+        let Some(dir) = self.session_dir.clone() else {
+            return;
+        };
+        if !self.settings.restore_session {
+            self.remove_own_session_file();
+            return;
+        }
+        match self.build_session_record(cx) {
+            Some(record) => {
+                if let Ok(path) = session::write_session(&dir, &record) {
+                    self.session_path = Some(path);
+                }
+            }
+            None => self.remove_own_session_file(),
+        }
+    }
+
+    /// Writes the snapshot captured when the close began (or removes this
+    /// process's session file when there is nothing to save). Runs at most
+    /// once per close attempt.
+    fn write_final_session(&mut self) {
+        if self.session_final_written {
+            return;
+        }
+        self.session_final_written = true;
+        self.session_save_seq = self.session_save_seq.wrapping_add(1);
+        if !self.settings.restore_session {
+            self.session_final = None;
+            self.remove_own_session_file();
+            return;
+        }
+        match self.session_final.take() {
+            Some(record) => {
+                if let Some(dir) = self.session_dir.clone()
+                    && let Ok(path) = session::write_session(&dir, &record)
+                {
+                    self.session_path = Some(path);
+                }
+            }
+            None => self.remove_own_session_file(),
+        }
+    }
+
+    /// Stops a pending window-close sequence (cancel in a prompt) without
+    /// writing the captured close snapshot; the live state is rescheduled.
+    fn abort_close_plan(&mut self, cx: &mut Context<Self>) {
+        let had_final = self.session_final.take().is_some();
+        self.session_final_written = false;
+        if had_final {
+            self.schedule_session_save(cx);
+        }
+    }
+
+    /// Settings -> Restore last session: flips the persisted toggle. Turning it
+    /// off cancels pending timers and removes the process's own session file so
+    /// the next start restores nothing; turning it on schedules a save.
+    fn toggle_restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.restore_session = !self.settings.restore_session;
+        self.settings.save();
+        self.session_save_seq = self.session_save_seq.wrapping_add(1);
+        if self.settings.restore_session {
+            self.schedule_session_save(cx);
+        } else {
+            self.session_final = None;
+            self.session_final_written = false;
+            self.remove_own_session_file();
+        }
+        self.refocus_editor(window, cx);
+        cx.notify();
     }
 
     // ------------------------------------------------------------ recovery
@@ -2878,19 +3429,19 @@ impl Editor {
         }
     }
 
-    fn restore_recovered(
+    /// Restores a valid recovery snapshot into a new untitled modified tab
+    /// (reusing the pristine active tab when possible) through the handoff
+    /// protocol: the new snapshot is written before the offered source is
+    /// removed. Never overwrites an existing non-pristine document. Does not
+    /// open or close dialogs; callers handle dialog state and errors.
+    fn restore_record_into_new_tab(
         &mut self,
         record: RecoveryRecord,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if !matches!(self.dialog, Some(Dialog::Recovered { .. })) {
-            return;
-        }
+    ) -> Result<(), RecoveryDialogError> {
         let Some(dir) = self.recovery_dir.clone() else {
-            self.recovery_offered_error = Some(RecoveryDialogError::RestoreFailed);
-            cx.notify();
-            return;
+            return Err(RecoveryDialogError::RestoreFailed);
         };
         // Restore into the pristine active tab when possible; never overwrite
         // an existing non-pristine document.
@@ -2905,9 +3456,7 @@ impl Editor {
             if created_new {
                 self.tabs.retain(|tab| tab.id != target);
             }
-            self.recovery_offered_error = Some(RecoveryDialogError::RestoreFailed);
-            cx.notify();
-            return;
+            return Err(RecoveryDialogError::RestoreFailed);
         };
         let new_record = RecoveryRecord::new(
             stamp,
@@ -2940,13 +3489,10 @@ impl Editor {
                 if created_new {
                     self.tabs.retain(|tab| tab.id != target);
                 }
-                self.recovery_offered_error = Some(RecoveryDialogError::RestoreFailed);
-                cx.notify();
-                return;
+                return Err(RecoveryDialogError::RestoreFailed);
             }
         };
         self.cancel_recovery_timers(target);
-        self.recovery_offered_error = None;
         let modified = !record.text.is_empty();
         let large_doc = is_large_doc_len(record.text.len());
         let wrap_forced_off = has_very_long_line(&record.text);
@@ -2985,7 +3531,6 @@ impl Editor {
         self.sync_tab_soft_wrap(target, window, cx);
         self.set_tab_text(target, &record.text, window, cx);
         self.active = target;
-        self.dialog = None;
         self.open_menu = None;
         self.ensure_active_tab_visible(window);
         self.sync_window_title(window);
@@ -2993,7 +3538,30 @@ impl Editor {
         if modified {
             self.schedule_recovery(target, cx);
         }
-        cx.notify();
+        self.schedule_session_save(cx);
+        Ok(())
+    }
+
+    fn restore_recovered(
+        &mut self,
+        record: RecoveryRecord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.dialog, Some(Dialog::Recovered { .. })) {
+            return;
+        }
+        match self.restore_record_into_new_tab(record, window, cx) {
+            Ok(()) => {
+                self.recovery_offered_error = None;
+                self.dialog = None;
+                cx.notify();
+            }
+            Err(error) => {
+                self.recovery_offered_error = Some(error);
+                cx.notify();
+            }
+        }
     }
 
     fn discard_recovered(
@@ -3023,6 +3591,264 @@ impl Editor {
             }
             Err(_) => {
                 self.recovery_offered_error = Some(RecoveryDialogError::DiscardFailed);
+                cx.notify();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ recovery manager
+
+    /// Loads valid recovery snapshots for the manager, excluding snapshots
+    /// owned by this process and flagging live owners. A missing recovery
+    /// folder lists as empty; other read errors map to the inline load error.
+    fn load_recovery_manager_entries(&self) -> Result<Vec<ManagerSnapshot>, Key> {
+        let Some(dir) = self.recovery_dir.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let records =
+            recovery::list_records_checked(dir).map_err(|_| Key::RecoveryManagerLoadError)?;
+        Ok(recovery::manager_snapshots(
+            records,
+            dir,
+            std::process::id(),
+            recovery::process_alive,
+        ))
+    }
+
+    fn open_recovery_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (entries, error) = match self.load_recovery_manager_entries() {
+            Ok(entries) => (entries, None),
+            Err(key) => (Vec::new(), Some(key)),
+        };
+        let selected = recovery_selection_after_refresh(&entries, None);
+        self.recovery_manager = Some(RecoveryManagerState {
+            entries,
+            selected,
+            error,
+            stack_start: 0,
+        });
+        self.open_dialog(Dialog::RecoveryManager, window, cx);
+    }
+
+    fn refresh_recovery_manager(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let previous = self.recovery_manager.as_ref().map(|state| {
+            (
+                state
+                    .selected
+                    .and_then(|index| state.entries.get(index))
+                    .map(|entry| (entry.record.pid, entry.record.stamp)),
+                state.stack_start,
+            )
+        });
+        let (previous_key, previous_start) = previous.unwrap_or((None, 0));
+        let (entries, error) = match self.load_recovery_manager_entries() {
+            Ok(entries) => (entries, None),
+            Err(key) => (Vec::new(), Some(key)),
+        };
+        let selected = recovery_selection_after_refresh(&entries, previous_key);
+        let stack_start = recovery_window_start(
+            previous_start,
+            selected,
+            entries.len(),
+            RECOVERY_MANAGER_VISIBLE_ROWS,
+        );
+        if let Some(state) = self.recovery_manager.as_mut() {
+            state.entries = entries;
+            state.selected = selected;
+            state.error = error;
+            state.stack_start = stack_start;
+        }
+        cx.notify();
+    }
+
+    fn select_recovery_entry(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let Some(state) = self.recovery_manager.as_mut() else {
+            return;
+        };
+        if state.entries.get(index).is_none_or(|entry| entry.live) {
+            // Live rows are never selectable.
+            return;
+        }
+        state.selected = Some(index);
+        state.stack_start = recovery_window_start(
+            state.stack_start,
+            Some(index),
+            state.entries.len(),
+            RECOVERY_MANAGER_VISIBLE_ROWS,
+        );
+        cx.notify();
+    }
+
+    fn move_recovery_manager_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let Some(state) = self.recovery_manager.as_mut() else {
+            return;
+        };
+        let selected = move_recovery_selection(&state.entries, state.selected, down);
+        state.selected = selected;
+        state.stack_start = recovery_window_start(
+            state.stack_start,
+            selected,
+            state.entries.len(),
+            RECOVERY_MANAGER_VISIBLE_ROWS,
+        );
+        cx.notify();
+    }
+
+    fn confirm_recovery_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let Some(index) = self
+            .recovery_manager
+            .as_ref()
+            .and_then(|state| state.selected)
+        else {
+            // Enter with an empty list or error state behaves like Close.
+            self.close_dialog(window, cx);
+            return;
+        };
+        self.restore_manager_entry(index, window, cx);
+    }
+
+    fn restore_manager_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let Some(entry) = self
+            .recovery_manager
+            .as_ref()
+            .and_then(|state| state.entries.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if entry.live {
+            return;
+        }
+        match self.restore_record_into_new_tab(entry.record, window, cx) {
+            Ok(()) => {
+                self.recovery_offered_error = None;
+                // Closing the manager clears its state, refocuses the restored
+                // tab's editor and resumes any paused open queue/notices.
+                self.close_dialog(window, cx);
+            }
+            Err(_) => {
+                if let Some(state) = self.recovery_manager.as_mut() {
+                    state.error = Some(Key::RecoveryRestoreFailed);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_recovery_delete_confirm(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let Some(entry) = self
+            .recovery_manager
+            .as_ref()
+            .and_then(|state| state.entries.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if entry.live {
+            return;
+        }
+        if let Some(state) = self.recovery_manager.as_mut() {
+            state.selected = Some(index);
+            state.stack_start = recovery_window_start(
+                state.stack_start,
+                Some(index),
+                state.entries.len(),
+                RECOVERY_MANAGER_VISIBLE_ROWS,
+            );
+        }
+        // Name and saved time are derived at render time so the confirmation
+        // follows the current interface language.
+        self.dialog = Some(Dialog::RecoveryDeleteConfirm {
+            record: entry.record,
+        });
+        window.focus(&self.dialog_focus, cx);
+        cx.notify();
+    }
+
+    fn cancel_recovery_delete_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryDeleteConfirm { .. })) {
+            return;
+        }
+        self.dialog = Some(Dialog::RecoveryManager);
+        window.focus(&self.dialog_focus, cx);
+        cx.notify();
+    }
+
+    fn confirm_recovery_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::RecoveryDeleteConfirm { record }) = self.dialog.clone() else {
+            return;
+        };
+        let removed = {
+            let lock = self.recovery_write_lock.clone();
+            let _guard = lock_ignore_poison(&lock);
+            match self.recovery_dir.as_deref() {
+                Some(dir) => recovery::remove_record_checked(dir, &record),
+                None => Ok(false),
+            }
+        };
+        let previous_index = self
+            .recovery_manager
+            .as_ref()
+            .and_then(|state| state.selected)
+            .unwrap_or(0);
+        let previous_start = self
+            .recovery_manager
+            .as_ref()
+            .map_or(0, |state| state.stack_start);
+        match removed {
+            Ok(_) => {
+                // Deleted, missing or already changed: reload the list and
+                // keep the nearest remaining row selected.
+                let (entries, error) = match self.load_recovery_manager_entries() {
+                    Ok(entries) => (entries, None),
+                    Err(key) => (Vec::new(), Some(key)),
+                };
+                let selected = recovery_selection_after_delete(&entries, previous_index);
+                let stack_start = recovery_window_start(
+                    previous_start,
+                    selected,
+                    entries.len(),
+                    RECOVERY_MANAGER_VISIBLE_ROWS,
+                );
+                if let Some(state) = self.recovery_manager.as_mut() {
+                    state.entries = entries;
+                    state.selected = selected;
+                    state.error = error;
+                    state.stack_start = stack_start;
+                }
+                self.dialog = Some(Dialog::RecoveryManager);
+                window.focus(&self.dialog_focus, cx);
+                cx.notify();
+            }
+            Err(_) => {
+                if let Some(state) = self.recovery_manager.as_mut() {
+                    state.error = Some(Key::RecoveryDiscardFailed);
+                }
+                self.dialog = Some(Dialog::RecoveryManager);
+                window.focus(&self.dialog_focus, cx);
                 cx.notify();
             }
         }
@@ -4549,6 +5375,16 @@ impl Editor {
                 // "Not Now" / Escape keeps the snapshot and hides any error.
                 self.recovery_offered_error = None;
             }
+            if matches!(
+                dialog,
+                Dialog::RecoveryManager | Dialog::RecoveryDeleteConfirm { .. }
+            ) {
+                self.recovery_manager = None;
+            }
+            // Any dialog dismissed without completing a window-close plan
+            // aborts that plan: drop the captured close snapshot and let the
+            // live state reschedule a normal session save.
+            self.abort_close_plan(cx);
             self.refocus_editor(window, cx);
             cx.notify();
             // A dialog that was open while a background load finished pauses
@@ -4796,10 +5632,15 @@ impl Editor {
                             this.save_to_chosen_path(tab_id, path, request, window, cx)
                         }
                         Ok(None) => {
+                            // Cancelling Save As aborts a pending close plan.
+                            this.abort_close_plan(cx);
                             this.refocus_editor(window, cx);
                             cx.notify();
                         }
-                        Err(_) => this.show_file_dialog_error(window, cx),
+                        Err(_) => {
+                            this.abort_close_plan(cx);
+                            this.show_file_dialog_error(window, cx);
+                        }
                     }
                     // A background load may have finished while the picker
                     // was open; resume its queue if nothing else pauses it.
@@ -4993,6 +5834,7 @@ impl Editor {
                     self.sync_window_title(window);
                 }
                 self.ensure_active_tab_visible(window);
+                self.schedule_session_save(cx);
                 self.run_pending_after_save(tab_id, request.continuation, window, cx);
             }
             Err(error) => self.handle_save_error(tab_id, path, error, request, window, cx),
@@ -5523,12 +6365,18 @@ impl Editor {
         }
         self.remove_tab_with_cleanup(tab_id);
         if self.tabs.is_empty() {
+            // Closing the last tab directly (Ctrl+W) is not a window close
+            // plan: drop any captured close snapshot so the process session
+            // file is removed instead of resurrecting closed tabs.
+            self.session_final = None;
+            self.session_final_written = false;
             self.finish_window_close(window);
             return;
         }
         self.ensure_active_tab_visible(window);
         self.sync_window_title(window);
         self.refocus_editor(window, cx);
+        self.schedule_session_save(cx);
         cx.notify();
     }
 
@@ -5570,11 +6418,19 @@ impl Editor {
             return;
         }
         if close_window || self.tabs.is_empty() {
+            if !close_window {
+                // A tab-close sequence that emptied the strip is not a window
+                // close plan; remove the process session instead of restoring
+                // the closed tabs.
+                self.session_final = None;
+                self.session_final_written = false;
+            }
             self.finish_window_close(window);
         } else {
             self.ensure_active_tab_visible(window);
             self.sync_window_title(window);
             self.refocus_editor(window, cx);
+            self.schedule_session_save(cx);
             cx.notify();
             self.continue_open_queue_after_load(window, cx);
         }
@@ -5583,6 +6439,7 @@ impl Editor {
     fn finish_window_close(&mut self, window: &mut Window) {
         self.closing = true;
         self.cancel_all_loads();
+        self.write_final_session();
         self.clear_all_recovery_sync();
         self.materials.shutdown();
         window.remove_window();
@@ -5636,9 +6493,11 @@ impl Editor {
             .collect();
         let Some((&first, rest)) = ids.split_first() else {
             // Loading placeholder tabs are unmodified, so a window with only
-            // clean/loading tabs closes immediately; cancel their reads.
+            // clean/loading tabs closes immediately; cancel their reads and
+            // persist the close snapshot captured when the close began.
             self.closing = true;
             self.cancel_all_loads();
+            self.write_final_session();
             self.clear_all_recovery_sync();
             self.materials.shutdown();
             return true;
@@ -5783,6 +6642,10 @@ impl Editor {
             Some(Dialog::Unsaved { next }) => self.unsaved_save(next, window, cx),
             Some(Dialog::Conflict { .. }) => self.cancel_dialog(window, cx),
             Some(Dialog::Recovered { record }) => self.restore_recovered(record, window, cx),
+            Some(Dialog::RecoveryManager) => self.confirm_recovery_manager(window, cx),
+            Some(Dialog::RecoveryDeleteConfirm { .. }) => {
+                self.cancel_recovery_delete_confirm(window, cx)
+            }
             Some(Dialog::AmbiguousEncoding { .. }) => self.confirm_ambiguous_current(window, cx),
             Some(Dialog::EncodingChooser {
                 tab,
@@ -5825,6 +6688,12 @@ impl Editor {
                 // "Not Now" keeps the snapshot for the next start.
                 self.close_dialog(window, cx);
             }
+            Some(Dialog::RecoveryDeleteConfirm { .. }) => {
+                // Escape cancels the delete confirmation first, returning to
+                // the manager without closing it.
+                self.cancel_recovery_delete_confirm(window, cx);
+            }
+            Some(Dialog::RecoveryManager) => self.close_dialog(window, cx),
             Some(Dialog::AmbiguousEncoding { .. }) => {
                 self.cancel_ambiguous_encoding(window, cx);
             }
@@ -5851,12 +6720,52 @@ impl Editor {
         self.move_dialog_selection(true, cx);
     }
 
+    fn on_dialog_delete(&mut self, _: &DialogDelete, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            return;
+        }
+        let Some(index) = self
+            .recovery_manager
+            .as_ref()
+            .and_then(|state| state.selected)
+        else {
+            return;
+        };
+        self.open_recovery_delete_confirm(index, window, cx);
+    }
+
+    fn on_dialog_delete_confirm(
+        &mut self,
+        _: &DialogDeleteConfirm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.dialog, Some(Dialog::RecoveryDeleteConfirm { .. })) {
+            self.confirm_recovery_delete(window, cx);
+        }
+    }
+
+    fn on_refresh_recovery_manager(
+        &mut self,
+        _: &RefreshRecoveryManager,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            self.refresh_recovery_manager(cx);
+        }
+    }
+
     /// Moves the highlighted choice in dialogs that carry a selectable list.
     /// Ambiguous-encoding dialogs start with no selection; Up/Down selects the
     /// last/first candidate, so keyboard users can open without a mouse.
     fn move_dialog_selection(&mut self, down: bool, cx: &mut Context<Self>) {
         if matches!(self.dialog, Some(Dialog::EditorFont)) {
             self.move_font_dialog_selection(down, cx);
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::RecoveryManager)) {
+            self.move_recovery_manager_selection(down, cx);
             return;
         }
         let Some(dialog) = self.dialog.as_mut() else {
@@ -6079,6 +6988,7 @@ impl Editor {
             MenuAction::FileReopenWithEncoding => {
                 self.request_reopen_with_encoding(window, cx);
             }
+            MenuAction::OpenRecoverySnapshots => self.open_recovery_manager(window, cx),
             MenuAction::FileExit => self.request_close_window(window, cx),
             MenuAction::EditUndo => self.dispatch_editor_action(Box::new(Undo), window, cx),
             MenuAction::EditRedo => self.dispatch_editor_action(Box::new(Redo), window, cx),
@@ -6101,6 +7011,7 @@ impl Editor {
                 self.set_appearance_option(AppearanceMode::Local, Some(theme), window, cx)
             }
             MenuAction::EditorFont => self.open_font_dialog(window, cx),
+            MenuAction::ToggleRestoreSession => self.toggle_restore_session(window, cx),
             #[cfg(windows)]
             MenuAction::TextDefaults => self.open_dialog(Dialog::TextDefaults, window, cx),
             MenuAction::About => self.open_dialog(Dialog::About, window, cx),
@@ -6249,6 +7160,11 @@ impl Editor {
                 ));
                 rows.push(MenuRow::Separator);
                 rows.push(item(
+                    i18n::text(l, Key::ItemRecoverySnapshots),
+                    None,
+                    MenuAction::OpenRecoverySnapshots,
+                ));
+                rows.push(item(
                     i18n::text(l, Key::ItemExit),
                     Some("Alt+F4"),
                     MenuAction::FileExit,
@@ -6363,6 +7279,14 @@ impl Editor {
                         MenuAction::EditorFont,
                     ),
                     MenuRow::Separator,
+                    MenuRow::Item {
+                        label: i18n::text(l, Key::SettingsRestoreSession).to_string(),
+                        shortcut: None,
+                        action: MenuAction::ToggleRestoreSession,
+                        checkable: true,
+                        checked: self.settings.restore_session,
+                        disabled: false,
+                    },
                     #[cfg(windows)]
                     item(
                         i18n::text(l, Key::TextDefaults),
@@ -6386,6 +7310,14 @@ impl Editor {
         if self.picker_busy || self.dialog.is_some() {
             return false;
         }
+        // Capture the session to persist if this close succeeds (clean close of
+        // N tabs leaves those N; a later Ctrl+W or cancel does not disturb it).
+        self.session_final = if self.settings.restore_session {
+            self.build_session_record(cx)
+        } else {
+            None
+        };
+        self.session_final_written = false;
         self.begin_window_close(window, cx)
     }
 }
@@ -6420,7 +7352,15 @@ pub fn run() {
         let report = recovery::cleanup_stale_temps(dir);
         report.failed > 0
     });
-    let recoverable = recovery_dir.as_deref().and_then(recovery::find_recoverable);
+    // Best-effort cleanup of incomplete session temp files left by dead
+    // processes; live and own-process files are never touched.
+    if let Some(session_dir) = Settings::session_dir() {
+        let _ = session::cleanup_stale_session_temps(
+            &session_dir,
+            std::process::id(),
+            recovery::process_alive,
+        );
+    }
 
     application().with_assets(Assets).run(move |cx| {
         gpui_component::init(cx);
@@ -6467,7 +7407,6 @@ pub fn run() {
             watcher: watcher.clone(),
             recovery_dir: recovery_dir.clone(),
             recovery_cleanup_failed,
-            recoverable: recoverable.clone(),
             system_accent,
         };
         cx.open_window(options, move |window, cx| {
@@ -6918,5 +7857,159 @@ mod tests {
             );
             assert_eq!(open_error_title(language, &[]), open_title);
         }
+    }
+
+    fn snapshot_record(pid: u32, stamp: u64, saved_at_ms: u64) -> RecoveryRecord {
+        RecoveryRecord {
+            version: recovery::RECOVERY_VERSION,
+            pid,
+            stamp,
+            saved_at_ms,
+            original_path: None,
+            encoding: crate::encodings::TextEncoding::Utf8,
+            line_ending: crate::file_io::LineEnding::Lf,
+            text: "unsaved text".to_string(),
+        }
+    }
+
+    #[test]
+    fn recovery_manager_paging_window_follows_selection_and_clamps() {
+        assert_eq!(recovery_window_start(0, None, 0, 5), 0);
+        assert_eq!(recovery_window_start(0, Some(0), 12, 5), 0);
+        assert_eq!(recovery_window_start(0, Some(4), 12, 5), 0);
+        assert_eq!(recovery_window_start(0, Some(5), 12, 5), 1);
+        assert_eq!(recovery_window_start(7, Some(6), 12, 5), 6);
+        assert_eq!(recovery_window_start(6, Some(11), 12, 5), 7);
+        assert_eq!(recovery_window_start(9, Some(2), 5, 5), 0);
+        assert_eq!(recovery_window_start(4, None, 3, 5), 0);
+        assert_eq!(recovery_window_start(0, Some(99), 12, 5), 7);
+        assert_eq!(recovery_window_start(0, Some(0), 12, 0), 0);
+        // Short windows keep the selected row inside the visible slice.
+        assert_eq!(recovery_window_start(0, Some(4), 12, 2), 3);
+    }
+
+    #[test]
+    fn recovery_manager_refresh_and_delete_selection_rules() {
+        let dir = Path::new(r"C:\r");
+        let records = || {
+            vec![
+                snapshot_record(10, 1, 500),
+                snapshot_record(20, 2, 300),
+                snapshot_record(30, 3, 100),
+            ]
+        };
+        // All dead: selection matching works as before.
+        let dead = recovery::manager_snapshots(records(), dir, 99, |_| false);
+        assert_eq!(
+            recovery_selection_after_refresh(&dead, Some((20, 2))),
+            Some(1)
+        );
+        assert_eq!(
+            recovery_selection_after_refresh(&dead, Some((77, 77))),
+            Some(0)
+        );
+        assert_eq!(recovery_selection_after_refresh(&dead, None), Some(0));
+        assert_eq!(recovery_selection_after_refresh(&[], Some((20, 2))), None);
+        assert_eq!(recovery_selection_after_delete(&dead, 1), Some(1));
+        assert_eq!(recovery_selection_after_delete(&dead, 99), Some(2));
+        assert_eq!(recovery_selection_after_delete(&[], 0), None);
+
+        // Live rows are never selected; the first dead row is the fallback.
+        let mixed = recovery::manager_snapshots(records(), dir, 99, |pid| pid == 10);
+        assert!(mixed[0].live && !mixed[1].live && !mixed[2].live);
+        assert_eq!(recovery_selection_after_refresh(&mixed, None), Some(1));
+        assert_eq!(
+            recovery_selection_after_refresh(&mixed, Some((20, 2))),
+            Some(1)
+        );
+        assert_eq!(
+            recovery_selection_after_refresh(&mixed, Some((30, 3))),
+            Some(2)
+        );
+        // Matching a row that is now live falls back to the first dead row.
+        assert_eq!(
+            recovery_selection_after_refresh(&mixed, Some((10, 1))),
+            Some(1)
+        );
+        assert_eq!(recovery_selection_after_delete(&mixed, 0), Some(1));
+        assert_eq!(recovery_selection_after_delete(&mixed, 2), Some(2));
+        assert_eq!(recovery_selection_after_delete(&mixed, 99), Some(2));
+
+        // All-live rows leave nothing selected.
+        let all_live = recovery::manager_snapshots(records(), dir, 99, |_| true);
+        assert_eq!(recovery_selection_after_refresh(&all_live, None), None);
+        assert_eq!(recovery_selection_after_delete(&all_live, 0), None);
+    }
+
+    #[test]
+    fn recovery_manager_keyboard_navigation_skips_live_rows_and_clamps() {
+        let dir = Path::new(r"C:\r");
+        let records = vec![
+            snapshot_record(10, 1, 500),
+            snapshot_record(20, 2, 400),
+            snapshot_record(30, 3, 300),
+            snapshot_record(40, 4, 200),
+            snapshot_record(50, 5, 100),
+        ];
+        // Rows 0, 3, 4 are live; dead rows are 1 and 2.
+        let mixed = recovery::manager_snapshots(records.clone(), dir, 99, |pid| {
+            matches!(pid, 10 | 40 | 50)
+        });
+        assert!(mixed[0].live && !mixed[1].live && !mixed[2].live);
+        assert!(mixed[3].live && mixed[4].live);
+        // From no selection: first dead row going down, last dead row going up.
+        assert_eq!(move_recovery_selection(&mixed, None, true), Some(1));
+        assert_eq!(move_recovery_selection(&mixed, None, false), Some(2));
+        // Move between dead rows and clamp at both ends.
+        assert_eq!(move_recovery_selection(&mixed, Some(1), true), Some(2));
+        assert_eq!(move_recovery_selection(&mixed, Some(2), true), Some(2));
+        assert_eq!(move_recovery_selection(&mixed, Some(2), false), Some(1));
+        assert_eq!(move_recovery_selection(&mixed, Some(1), false), Some(1));
+        // Defensive: a live current index moves to the next/previous dead row.
+        assert_eq!(move_recovery_selection(&mixed, Some(0), true), Some(1));
+        assert_eq!(move_recovery_selection(&mixed, Some(3), false), Some(2));
+        // No dead rows / empty list: selection stays empty.
+        let all_live = recovery::manager_snapshots(records, dir, 99, |_| true);
+        assert_eq!(move_recovery_selection(&all_live, None, true), None);
+        assert_eq!(move_recovery_selection(&all_live, Some(0), false), None);
+        assert_eq!(move_recovery_selection(&[], None, true), None);
+    }
+
+    #[test]
+    fn session_notice_derives_localized_text_per_language() {
+        let missing = SessionNotice {
+            kind: SessionNoticeKind::Missing,
+            names: vec!["notes.txt".to_string(), "todo.txt".to_string()],
+        };
+        assert_eq!(
+            missing.text(Language::En),
+            "Not reopened (not found): notes.txt, todo.txt"
+        );
+        assert_eq!(
+            missing.text(Language::Ru),
+            "Не открыты (не найдены): notes.txt, todo.txt"
+        );
+        let skipped = SessionNotice {
+            kind: SessionNoticeKind::Skipped,
+            names: vec!["legacy.txt".to_string()],
+        };
+        assert_eq!(skipped.text(Language::En), "Not restored: legacy.txt");
+        assert_eq!(skipped.text(Language::Ru), "Не восстановлены: legacy.txt");
+    }
+
+    #[test]
+    fn recovery_snapshot_names_use_file_name_or_localized_unsaved_label() {
+        assert_eq!(
+            recovery_snapshot_name(Language::En, Some(r"C:\Notes\список.txt")),
+            "список.txt"
+        );
+        assert_eq!(
+            recovery_snapshot_name(Language::En, None),
+            "Unsaved document"
+        );
+        assert_eq!(
+            recovery_snapshot_name(Language::Ru, None),
+            "Несохранённый документ"
+        );
     }
 }

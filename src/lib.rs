@@ -18,6 +18,7 @@
 //! - [`i18n`] holds every user-visible string (English and Russian).
 //! - [`recent`] keeps the recent-files list outside the add-on folder and builds menu rows.
 //! - [`recovery`] keeps local snapshots of unsaved text against forced exits.
+//! - [`session`] stores per-process open-file tab metadata (paths, cursor, scroll) for session restore.
 //! - [`assets`] embeds the application icon and interface icons.
 //! - [`workspace`] holds pure multi-tab open, close and navigation policy.
 //! - [`app`] is the GPUI window, editor workflow, menus, dialogs, and rendering.
@@ -39,6 +40,7 @@ pub mod look;
 pub mod materials;
 pub mod recent;
 pub mod recovery;
+pub mod session;
 pub mod settings;
 pub mod theme;
 pub mod workspace;

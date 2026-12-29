@@ -355,17 +355,82 @@ pub fn cleanup_stale_temps_in(
     report
 }
 
-/// Lists all valid snapshot files in `dir`, newest first.
-pub fn list_records(dir: &Path) -> Vec<RecoveryRecord> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+/// Lists all valid snapshot files in `dir`, newest first, reporting directory
+/// open errors. A missing directory counts as empty; invalid, corrupt,
+/// future-version, mismatched or non-canonically named files are skipped and
+/// preserved. Individual unreadable directory entries are skipped rather than
+/// failing the whole listing.
+pub fn list_records_checked(dir: &Path) -> io::Result<Vec<RecoveryRecord>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
-    let mut records: Vec<RecoveryRecord> = entries
-        .flatten()
-        .filter_map(|entry| read_record(&entry.path()))
-        .collect();
+    let mut records: Vec<RecoveryRecord> = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if let Some(record) = read_record(&entry.path()) {
+            records.push(record);
+        }
+    }
+    sort_records_newest_first(&mut records);
+    Ok(records)
+}
+
+/// Sorts snapshots newest first (`saved_at_ms`, then `stamp`, then `pid`
+/// descending so the order is deterministic).
+fn sort_records_newest_first(records: &mut [RecoveryRecord]) {
     records.sort_by_key(|record| std::cmp::Reverse((record.saved_at_ms, record.stamp, record.pid)));
-    records
+}
+
+/// Lists all valid snapshot files in `dir`, newest first. Directory open
+/// failures yield an empty list; per-entry errors are skipped (see
+/// [`list_records_checked`], which reports directory open errors).
+pub fn list_records(dir: &Path) -> Vec<RecoveryRecord> {
+    list_records_checked(dir).unwrap_or_default()
+}
+
+/// One row of the Recovery Snapshots manager: a valid snapshot, its canonical
+/// file path and whether its owning process is still running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagerSnapshot {
+    /// The valid snapshot record.
+    pub record: RecoveryRecord,
+    /// Canonical file path inside the recovery folder.
+    pub path: PathBuf,
+    /// Whether the snapshot's owning process is still alive.
+    pub live: bool,
+}
+
+/// Builds Recovery Snapshots manager rows from valid records: own-process and
+/// empty-text snapshots are excluded (restoring an empty snapshot always
+/// fails), live-owner rows are flagged, and rows are sorted newest first
+/// (`saved_at_ms` desc, then `stamp` desc, then `pid` desc).
+pub fn manager_snapshots(
+    records: Vec<RecoveryRecord>,
+    dir: &Path,
+    own_pid: u32,
+    alive: impl Fn(u32) -> bool,
+) -> Vec<ManagerSnapshot> {
+    let mut snapshots: Vec<ManagerSnapshot> = records
+        .into_iter()
+        .filter(|record| record.pid != own_pid && !record.text.is_empty())
+        .map(|record| {
+            let live = alive(record.pid);
+            let path = record.path_in(dir);
+            ManagerSnapshot { record, path, live }
+        })
+        .collect();
+    snapshots.sort_by_key(|snapshot| {
+        std::cmp::Reverse((
+            snapshot.record.saved_at_ms,
+            snapshot.record.stamp,
+            snapshot.record.pid,
+        ))
+    });
+    snapshots
 }
 
 /// Picks the newest non-empty snapshot whose process is not alive and is not
@@ -945,5 +1010,107 @@ mod tests {
             TempCleanupReport::default()
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_records_checked_reports_directory_errors_and_skips_invalid_files() {
+        let dir = temp_dir("list-checked");
+        // A missing directory is empty, not an error.
+        assert!(
+            list_records_checked(&dir.join("missing"))
+                .expect("missing folder is empty, not an error")
+                .is_empty()
+        );
+        assert_eq!(list_records(&dir.join("missing")), Vec::new());
+
+        // A file where the recovery folder is expected is an error.
+        let file_as_dir = dir.join("not-a-directory");
+        fs::write(&file_as_dir, b"file").unwrap();
+        assert!(list_records_checked(&file_as_dir).is_err());
+        assert_eq!(list_records(&file_as_dir), Vec::new());
+
+        // Valid snapshots are returned newest first; corrupt, future,
+        // mismatched and non-canonical files are skipped and preserved.
+        let older = record(10, 1, 100, "older");
+        let newer = record(11, 2, 300, "newer");
+        write_record(&dir, &older).unwrap();
+        write_record(&dir, &newer).unwrap();
+        let corrupt = dir.join("recovery-12-1.json");
+        fs::write(&corrupt, b"{ not json").unwrap();
+        let mut future = record(13, 1, 500, "future");
+        future.version = 99;
+        let future_path = dir.join("recovery-13-1.json");
+        fs::write(&future_path, serde_json::to_vec(&future).unwrap()).unwrap();
+        let mismatched = dir.join("recovery-14-1.json");
+        fs::write(
+            &mismatched,
+            serde_json::to_vec(&record(15, 1, 600, "x")).unwrap(),
+        )
+        .unwrap();
+        let non_canonical = dir.join("recovery-016-1.json");
+        fs::write(
+            &non_canonical,
+            serde_json::to_vec(&record(16, 1, 700, "y")).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            list_records_checked(&dir).unwrap(),
+            vec![newer.clone(), older.clone()]
+        );
+        assert_eq!(list_records(&dir), vec![newer, older]);
+        for path in [&corrupt, &future_path, &mismatched, &non_canonical] {
+            assert!(path.is_file(), "{} must be preserved", path.display());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manager_snapshots_exclude_own_pid_flag_live_and_sort_newest_first() {
+        let dir = Path::new(r"C:\Users\me\AppData\Local\rustypad\recovery");
+        let own = record(10, 1, 500, "own");
+        let live = record(20, 1, 400, "live");
+        let dead_newer_stamp = record(31, 5, 300, "dead stamp 5");
+        let dead_older_stamp = record(32, 2, 300, "dead stamp 2");
+        let dead_old = record(33, 1, 100, "dead old");
+        let empty = record(34, 9, 900, "");
+        let snapshots = manager_snapshots(
+            vec![
+                dead_old.clone(),
+                own.clone(),
+                empty,
+                dead_older_stamp.clone(),
+                live.clone(),
+                dead_newer_stamp.clone(),
+            ],
+            dir,
+            10,
+            |pid| pid == 20,
+        );
+        let order: Vec<&RecoveryRecord> = snapshots.iter().map(|entry| &entry.record).collect();
+        assert_eq!(
+            order,
+            vec![&live, &dead_newer_stamp, &dead_older_stamp, &dead_old]
+        );
+        assert!(snapshots[0].live);
+        assert!(snapshots[1..].iter().all(|entry| !entry.live));
+        assert!(
+            snapshots.iter().all(|entry| entry.record.pid != own.pid),
+            "own-process snapshots are never listed"
+        );
+        assert!(
+            snapshots.iter().all(|entry| !entry.record.text.is_empty()),
+            "empty-text snapshots are never listed"
+        );
+        for entry in &snapshots {
+            assert_eq!(entry.path, entry.record.path_in(dir));
+            assert_eq!(entry.path.parent(), Some(dir));
+        }
+        // Empty input and an always-alive process still produce no own rows.
+        assert_eq!(
+            manager_snapshots(Vec::new(), dir, 10, |_| false),
+            Vec::new()
+        );
+        assert!(manager_snapshots(vec![own.clone()], dir, 10, |_| true).is_empty());
     }
 }

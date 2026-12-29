@@ -22,8 +22,9 @@ use crate::workspace;
 use super::{
     APP_NAME, BASE_UI_SIZE, ButtonKind, CAPTION_BUTTON_WIDTH, DIALOG_CONTEXT, Dialog, Editor,
     EncodingMode, FIND_CONTEXT, FIND_CONTROLS_CONTEXT, FONT_LIST_VISIBLE_ROWS, FindControl,
-    MenuKind, MenuRow, ROOT_CONTEXT, RecoveryDialogError, STATUSBAR_HEIGHT, TOPBAR_HEIGHT, Tab,
-    TabId, TabLoad, error_file_label, find_control_enabled, find_control_index,
+    MenuKind, MenuRow, RECOVERY_MANAGER_VISIBLE_ROWS, ROOT_CONTEXT, RecoveryDialogError,
+    STATUSBAR_HEIGHT, TOPBAR_HEIGHT, Tab, TabId, TabLoad, error_file_label, find_control_enabled,
+    find_control_index, recovery_snapshot_name, recovery_window_start,
 };
 
 const TABBAR_HEIGHT: f32 = 34.0;
@@ -607,6 +608,74 @@ impl Editor {
         strip = strip.child(plus);
 
         strip.into_any_element()
+    }
+
+    // ------------------------------------------------------------ session notice
+
+    /// Dismissible notice strip shown below the tab strip when some session
+    /// files could not be reopened at startup. It never steals focus; clicking
+    /// the close hit target hides it for this run.
+    fn render_session_notice(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let s = p.scale;
+        let Some(notice) = self.session_notice.as_ref() else {
+            return div().into_any_element();
+        };
+        let text = notice.text(self.language);
+        div()
+            .id("session-notice")
+            .w_full()
+            .h(px(32.0 * s))
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(8.0 * s))
+            .px(px(12.0 * s))
+            .bg(p.hover)
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.0 * s))
+                    .text_color(p.text_secondary)
+                    .child(text),
+            )
+            .child(
+                div()
+                    .id("session-notice-close")
+                    .group("session-notice-close")
+                    .size(px(24.0 * s))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .rounded(px(4.0 * s))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.close_hover))
+                    .active(move |style| style.bg(p.close_pressed))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.session_notice = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        svg()
+                            .path("icons/win-close.svg")
+                            .size(px(10.0 * s))
+                            .text_color(p.text_tertiary)
+                            .group_hover("session-notice-close", move |style| {
+                                style.text_color(p.close_text)
+                            }),
+                    ),
+            )
+            .into_any_element()
     }
 
     // ------------------------------------------------------------ status bar
@@ -1429,6 +1498,10 @@ impl Editor {
             | Dialog::ConvertConfirm { .. }
             | Dialog::Unrepresentable { .. } => self.render_encoding_dialog(dialog, window, p, cx),
             Dialog::EditorFont => self.render_font_dialog(window, p, cx),
+            Dialog::RecoveryManager => self.render_recovery_manager_dialog(window, p, cx),
+            Dialog::RecoveryDeleteConfirm { .. } => {
+                self.render_recovery_delete_dialog(dialog, p, cx)
+            }
             _ => self.render_standard_dialog(dialog, p, cx),
         }
     }
@@ -1589,6 +1662,8 @@ impl Editor {
             | Dialog::EncodingChooser { .. }
             | Dialog::ConvertConfirm { .. }
             | Dialog::Unrepresentable { .. }
+            | Dialog::RecoveryManager
+            | Dialog::RecoveryDeleteConfirm { .. }
             | Dialog::EditorFont => {
                 return div().into_any_element();
             }
@@ -1776,6 +1851,431 @@ impl Editor {
             );
         }
         let card = card.child(div().h(px(2.0))).child(buttons);
+
+        div()
+            .id("dialog-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(p.backdrop)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card)
+            .into_any_element()
+    }
+
+    /// Modal Recovery Snapshots manager: intro, valid snapshot rows in a fixed
+    /// paging window, inline error message and Refresh/Close footer. Live-owner
+    /// rows show a badge and have Restore/Delete disabled.
+    fn render_recovery_manager_dialog(
+        &self,
+        window: &Window,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = p.scale;
+        let l = self.language;
+        let Some(state) = self.recovery_manager.as_ref() else {
+            return div().into_any_element();
+        };
+        // With no entries and an error, the inline error replaces the
+        // empty-state title/note (Refresh and Close stay available).
+        let show_empty_state = state.entries.is_empty() && state.error.is_none();
+        let show_list = !state.entries.is_empty() || show_empty_state;
+        let viewport_height = f32::from(window.viewport_size().height);
+        // Reserve room for the title, intro, optional error line, footer and
+        // padding; on short windows the list shrinks and the paging window
+        // follows it so the selected row stays visible.
+        let chrome_units = if state.error.is_some() { 224.0 } else { 186.0 };
+        let max_list_units = ((viewport_height / s) - 56.0 - chrome_units).max(60.0);
+        let rows_units = if state.entries.is_empty() {
+            140.0
+        } else if state.entries.len() >= RECOVERY_MANAGER_VISIBLE_ROWS {
+            300.0
+        } else {
+            state.entries.len() as f32 * 60.0
+        };
+        let list_units = rows_units.min(max_list_units).max(60.0);
+        let visible_rows =
+            ((list_units / 60.0).floor() as usize).clamp(1, RECOVERY_MANAGER_VISIBLE_ROWS);
+        let start = recovery_window_start(
+            state.stack_start,
+            state.selected,
+            state.entries.len(),
+            visible_rows,
+        );
+
+        let mut card = div()
+            .id("dialog-card")
+            .key_context(DIALOG_CONTEXT)
+            .track_focus(&self.dialog_focus)
+            .occlude()
+            .w(px(600.0 * s))
+            .max_h(px((viewport_height - 56.0 * s).max(240.0 * s)))
+            .overflow_hidden()
+            .bg(p.card_bg())
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(12.0 * s))
+            .shadow(vec![BoxShadow {
+                color: gpui::rgba(0x00000080).into(),
+                offset: gpui::point(px(0.0), px(8.0 * s)),
+                blur_radius: px(28.0 * s),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .p(px(22.0 * s))
+            .flex()
+            .flex_col()
+            .gap(px(12.0 * s))
+            .text_color(p.text)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(16.0 * s))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(i18n::text(l, Key::RecoveryManagerTitle)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .text_size(px(12.0 * s))
+                    .line_height(relative(1.5))
+                    .text_color(p.text_secondary)
+                    .child(i18n::text(l, Key::RecoveryManagerIntro)),
+            );
+        if let Some(error_key) = state.error {
+            card = card.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .text_size(px(12.0 * s))
+                    .line_height(relative(1.5))
+                    .text_color(p.danger)
+                    .child(i18n::text(l, error_key)),
+            );
+        }
+
+        let mut list = div()
+            .id("recovery-manager-list")
+            .w_full()
+            .h(px(list_units * s))
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .bg(p.content_bg())
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(8.0 * s));
+
+        if show_empty_state {
+            list = list.child(
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0 * s))
+                    .px(px(16.0 * s))
+                    .child(
+                        div()
+                            .text_size(px(12.5 * s))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child(i18n::text(l, Key::RecoveryManagerEmptyTitle)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5 * s))
+                            .line_height(relative(1.4))
+                            .text_color(p.text_tertiary)
+                            .text_center()
+                            .child(i18n::text(l, Key::RecoveryManagerEmptyNote)),
+                    ),
+            );
+        } else if !state.entries.is_empty() {
+            let end = (start + visible_rows).min(state.entries.len());
+            for index in start..end {
+                let entry = &state.entries[index];
+                let selected = state.selected == Some(index);
+                let live = entry.live;
+                let name = recovery_snapshot_name(l, entry.record.original_path.as_deref());
+                let path_text = entry.record.original_path.clone().unwrap_or_default();
+                let when = i18n::format_snapshot_time_ms(l, entry.record.saved_at_ms);
+                let mut row = div()
+                    .id(("recovery-row", index as u64))
+                    .relative()
+                    .w_full()
+                    .min_h(px(58.0 * s))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0 * s))
+                    .px(px(12.0 * s))
+                    .py(px(6.0 * s))
+                    .border_b_1()
+                    .border_color(p.divider)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.select_recovery_entry(index, cx);
+                    }));
+                if selected {
+                    row = row.bg(p.hover).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(px(2.0 * s))
+                            .bg(p.accent),
+                    );
+                } else if !live {
+                    row = row.hover(move |style| style.bg(p.hover));
+                }
+                let mut line1 = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0 * s))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.5 * s))
+                            .line_height(relative(1.25))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child(name),
+                    );
+                if live {
+                    line1 = line1.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.0 * s))
+                            .py(px(1.0 * s))
+                            .rounded(px(4.0 * s))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.hover)
+                            .whitespace_nowrap()
+                            .text_size(px(10.5 * s))
+                            .text_color(p.text_secondary)
+                            .child(i18n::text(l, Key::RecoverySnapshotLive)),
+                    );
+                }
+                let mut left = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0 * s))
+                    .child(line1);
+                if !path_text.is_empty() {
+                    left = left.child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(11.5 * s))
+                            .line_height(relative(1.25))
+                            .text_color(p.text_tertiary)
+                            .child(path_text),
+                    );
+                }
+                left = left.child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(11.5 * s))
+                        .line_height(relative(1.25))
+                        .text_color(p.text_secondary)
+                        .child(when),
+                );
+
+                let restore = small_dialog_button(
+                    ("recovery-restore", index as u64),
+                    i18n::text(l, Key::ButtonRestore),
+                    !live,
+                    p,
+                );
+                let restore = if live {
+                    restore
+                } else {
+                    restore.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.restore_manager_entry(index, window, cx);
+                    }))
+                };
+                let delete = small_dialog_button(
+                    ("recovery-delete", index as u64),
+                    i18n::text(l, Key::ButtonDelete),
+                    !live,
+                    p,
+                );
+                let delete = if live {
+                    delete
+                } else {
+                    delete.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_recovery_delete_confirm(index, window, cx);
+                    }))
+                };
+                row = row.child(left).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0 * s))
+                        .flex_shrink_0()
+                        .child(restore)
+                        .child(delete),
+                );
+                list = list.child(row);
+            }
+        }
+        if show_list {
+            card = card.child(list);
+        }
+
+        let refresh = styled_button(
+            "recovery-manager-refresh",
+            i18n::text(l, Key::RecoveryManagerRefresh),
+            ButtonKind::Secondary,
+            p,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            cx.stop_propagation();
+            this.refresh_recovery_manager(cx);
+        }));
+        let close = styled_button(
+            "recovery-manager-close",
+            i18n::text(l, Key::ButtonClose),
+            ButtonKind::Primary,
+            p,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.close_dialog(window, cx);
+        }));
+        card = card.child(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0 * s))
+                .child(refresh)
+                .child(close),
+        );
+
+        div()
+            .id("dialog-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(p.backdrop)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card)
+            .into_any_element()
+    }
+
+    /// Confirmation card for deleting one recovery snapshot: Cancel is the
+    /// primary/safe default (Enter/Escape); Delete is the explicit danger
+    /// action (button click or Alt+D).
+    fn render_recovery_delete_dialog(
+        &self,
+        dialog: Dialog,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = p.scale;
+        let l = self.language;
+        let Dialog::RecoveryDeleteConfirm { record } = dialog else {
+            return div().into_any_element();
+        };
+        // Name and saved time are localized at render time so the confirmation
+        // follows the current interface language.
+        let name = recovery_snapshot_name(l, record.original_path.as_deref());
+        let when = i18n::format_snapshot_time_ms(l, record.saved_at_ms);
+        let cancel = styled_button(
+            "dialog-recovery-delete-cancel",
+            i18n::text(l, Key::ButtonCancel),
+            ButtonKind::Primary,
+            p,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.cancel_recovery_delete_confirm(window, cx);
+        }));
+        let delete = danger_button(
+            "dialog-recovery-delete-confirm",
+            i18n::text(l, Key::ButtonDelete),
+            p,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.confirm_recovery_delete(window, cx);
+        }));
+        let card = div()
+            .id("dialog-card")
+            .key_context(DIALOG_CONTEXT)
+            .track_focus(&self.dialog_focus)
+            .occlude()
+            .w(px(440.0 * s))
+            .bg(p.card_bg())
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(12.0 * s))
+            .shadow(vec![BoxShadow {
+                color: gpui::rgba(0x00000080).into(),
+                offset: gpui::point(px(0.0), px(8.0 * s)),
+                blur_radius: px(28.0 * s),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .p(px(22.0 * s))
+            .flex()
+            .flex_col()
+            .gap(px(12.0 * s))
+            .text_color(p.text)
+            .child(
+                div()
+                    .text_size(px(16.0 * s))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(i18n::text(l, Key::RecoveryDeleteTitle)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(BASE_UI_SIZE * s))
+                    .line_height(relative(1.5))
+                    .text_color(p.text_secondary)
+                    .child(i18n::recovery_delete_message(l, &name, &when)),
+            )
+            .child(div().h(px(2.0 * s)))
+            .child(dialog_buttons(vec![
+                cancel.into_any_element(),
+                delete.into_any_element(),
+            ]));
 
         div()
             .id("dialog-backdrop")
@@ -2740,6 +3240,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::dialog_cancel))
             .on_action(cx.listener(Self::on_dialog_up))
             .on_action(cx.listener(Self::on_dialog_down))
+            .on_action(cx.listener(Self::on_dialog_delete))
+            .on_action(cx.listener(Self::on_dialog_delete_confirm))
+            .on_action(cx.listener(Self::on_refresh_recovery_manager))
             .on_action(cx.listener(Self::on_open_find))
             .on_action(cx.listener(Self::on_open_replace))
             .on_action(cx.listener(Self::on_find_next))
@@ -2764,6 +3267,9 @@ impl Render for Editor {
         let find_panel_open =
             self.active_find_open() && self.active_tab().is_some_and(|tab| tab.load.is_none());
         let mut root = root;
+        if self.session_notice.is_some() {
+            root = root.child(self.render_session_notice(p, cx));
+        }
         if find_panel_open {
             root = root.child(self.render_find_panel(window, p, cx));
         }
@@ -3033,6 +3539,69 @@ fn find_small_button(
         button = button.bg(p.hover).text_color(p.text_tertiary);
     }
     button.into_any_element()
+}
+
+/// 28×s small neutral button used inside dialog rows (Restore / Delete).
+/// Disabled buttons keep the neutral shell and tertiary text with no hover.
+fn small_dialog_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    p: Palette,
+) -> Stateful<gpui::Div> {
+    let s = p.scale;
+    let base = div()
+        .id(id)
+        .h(px(28.0 * s))
+        .px(px(10.0 * s))
+        .rounded(px(5.0 * s))
+        .border_1()
+        .border_color(p.border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .text_size(px(12.0 * s))
+        .font_weight(FontWeight::MEDIUM)
+        .child(label.into());
+    if enabled {
+        base.bg(p.hover)
+            .text_color(p.text)
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.pressed))
+            .active(move |style| style.bg(p.pressed))
+    } else {
+        base.bg(p.hover).text_color(p.text_tertiary)
+    }
+}
+
+/// 32×s danger button for the final snapshot deletion confirmation.
+fn danger_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    p: Palette,
+) -> Stateful<gpui::Div> {
+    let s = p.scale;
+    div()
+        .id(id)
+        .h(px(32.0 * s))
+        .px(px(14.0 * s))
+        .rounded(px(6.0 * s))
+        .border_1()
+        .border_color(p.danger)
+        .bg(p.danger)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .text_size(px(BASE_UI_SIZE * s))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.close_text)
+        .hover(move |style| style.bg(p.close_pressed).border_color(p.close_pressed))
+        .active(move |style| style.bg(p.close_pressed).border_color(p.close_pressed))
+        .child(label.into())
 }
 
 fn styled_button(

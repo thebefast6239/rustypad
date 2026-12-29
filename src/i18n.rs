@@ -144,6 +144,12 @@ pub enum Key {
     SettingsLocalTheme,
     /// Editor settings section header.
     SettingsEditor,
+    /// Restore last session toggle in the Settings menu.
+    SettingsRestoreSession,
+    /// Prefix of the startup notice when session files were not found.
+    SessionMissingNotice,
+    /// Prefix of the startup notice when session files could not be restored.
+    SessionSkippedNotice,
     /// Editor Font menu item.
     ItemEditorFont,
     /// Editor Font dialog title.
@@ -238,6 +244,28 @@ pub enum Key {
     RecoveryDiscardFailed,
     /// Extra warning shown in the unsaved prompt when recovery failed.
     RecoveryCloseWarning,
+    /// File menu item opening the Recovery Snapshots manager.
+    ItemRecoverySnapshots,
+    /// Recovery Snapshots manager dialog title.
+    RecoveryManagerTitle,
+    /// Intro text at the top of the Recovery Snapshots manager.
+    RecoveryManagerIntro,
+    /// Empty-state title of the Recovery Snapshots manager.
+    RecoveryManagerEmptyTitle,
+    /// Empty-state note of the Recovery Snapshots manager.
+    RecoveryManagerEmptyNote,
+    /// Inline error when the recovery snapshots folder cannot be read.
+    RecoveryManagerLoadError,
+    /// Refresh button in the Recovery Snapshots manager.
+    RecoveryManagerRefresh,
+    /// Name shown for a snapshot whose document was never saved to a file.
+    RecoverySnapshotNoPath,
+    /// Badge shown for a snapshot owned by a live rustypad process.
+    RecoverySnapshotLive,
+    /// Delete button label.
+    ButtonDelete,
+    /// Confirmation dialog title for deleting one recovery snapshot.
+    RecoveryDeleteTitle,
     /// Couldn't open file title.
     ErrorOpenTitle,
     /// File exceeds the size limit title.
@@ -377,6 +405,9 @@ impl Key {
         Key::SettingsFollow,
         Key::SettingsLocalTheme,
         Key::SettingsEditor,
+        Key::SettingsRestoreSession,
+        Key::SessionMissingNotice,
+        Key::SessionSkippedNotice,
         Key::ItemEditorFont,
         Key::EditorFontTitle,
         Key::EditorFontScopeNote,
@@ -424,6 +455,17 @@ impl Key {
         Key::RecoveryRestoreFailed,
         Key::RecoveryDiscardFailed,
         Key::RecoveryCloseWarning,
+        Key::ItemRecoverySnapshots,
+        Key::RecoveryManagerTitle,
+        Key::RecoveryManagerIntro,
+        Key::RecoveryManagerEmptyTitle,
+        Key::RecoveryManagerEmptyNote,
+        Key::RecoveryManagerLoadError,
+        Key::RecoveryManagerRefresh,
+        Key::RecoverySnapshotNoPath,
+        Key::RecoverySnapshotLive,
+        Key::ButtonDelete,
+        Key::RecoveryDeleteTitle,
         Key::ErrorOpenTitle,
         Key::ErrorTooLargeTitle,
         Key::DropFoldersTitle,
@@ -575,6 +617,12 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, SettingsLocalTheme) => "Локальная тема",
         (En, SettingsEditor) => "Editor",
         (Ru, SettingsEditor) => "Редактор",
+        (En, SettingsRestoreSession) => "Restore last session",
+        (Ru, SettingsRestoreSession) => "Восстанавливать последнюю сессию",
+        (En, SessionMissingNotice) => "Not reopened (not found):",
+        (Ru, SessionMissingNotice) => "Не открыты (не найдены):",
+        (En, SessionSkippedNotice) => "Not restored:",
+        (Ru, SessionSkippedNotice) => "Не восстановлены:",
         (En, ItemEditorFont) => "Editor Font…",
         (Ru, ItemEditorFont) => "Шрифт редактора…",
         (En, EditorFontTitle) => "Editor font",
@@ -693,6 +741,40 @@ pub fn text(language: Language, key: Key) -> &'static str {
         (Ru, RecoveryCloseWarning) => {
             "Внимание: последние изменения не удалось записать в локальную папку восстановления. Если сейчас закрыть rustypad или завершить его процесс, эти изменения могут быть потеряны."
         }
+        (En, ItemRecoverySnapshots) => "Recovery Snapshots…",
+        (Ru, ItemRecoverySnapshots) => "Снимки восстановления…",
+        (En, RecoveryManagerTitle) => "Recovery snapshots",
+        (Ru, RecoveryManagerTitle) => "Снимки восстановления",
+        (En, RecoveryManagerIntro) => {
+            "Recovery copies of unsaved text kept locally by rustypad. Only valid snapshots are listed; nothing is deleted automatically."
+        }
+        (Ru, RecoveryManagerIntro) => {
+            "Локальные копии несохранённого текста, сохранённые rustypad. Показаны только корректные снимки; автоматически ничего не удаляется."
+        }
+        (En, RecoveryManagerEmptyTitle) => "No recovery snapshots",
+        (Ru, RecoveryManagerEmptyTitle) => "Снимков восстановления нет",
+        (En, RecoveryManagerEmptyNote) => {
+            "Recovery copies from other rustypad windows appear here, including snapshots from windows that are still open (marked live). Snapshots written by this window are not listed."
+        }
+        (Ru, RecoveryManagerEmptyNote) => {
+            "Здесь появляются копии из других окон rustypad, в том числе снимки ещё открытых окон (с пометкой «Открыт в другом окне»). Снимки, созданные этим окном, в список не входят."
+        }
+        (En, RecoveryManagerLoadError) => {
+            "Couldn't read the recovery snapshots folder. Try Refresh."
+        }
+        (Ru, RecoveryManagerLoadError) => {
+            "Не удалось прочитать папку снимков восстановления. Нажмите «Обновить»."
+        }
+        (En, RecoveryManagerRefresh) => "Refresh",
+        (Ru, RecoveryManagerRefresh) => "Обновить",
+        (En, RecoverySnapshotNoPath) => "Unsaved document",
+        (Ru, RecoverySnapshotNoPath) => "Несохранённый документ",
+        (En, RecoverySnapshotLive) => "Open in another window",
+        (Ru, RecoverySnapshotLive) => "Открыт в другом окне",
+        (En, ButtonDelete) => "Delete",
+        (Ru, ButtonDelete) => "Удалить",
+        (En, RecoveryDeleteTitle) => "Delete recovery snapshot?",
+        (Ru, RecoveryDeleteTitle) => "Удалить снимок восстановления?",
         (En, ErrorOpenTitle) => "Couldn't open file",
         (Ru, ErrorOpenTitle) => "Не удалось открыть файл",
         (En, ErrorTooLargeTitle) => "File is too large to open",
@@ -1002,6 +1084,154 @@ pub fn recovery_message(language: Language, original_path: Option<&str>) -> Stri
     message
 }
 
+/// Confirmation message before deleting one recovery snapshot. `name` is the
+/// original file name (or the localized "Unsaved document") and `when` the
+/// formatted saved time.
+pub fn recovery_delete_message(language: Language, name: &str, when: &str) -> String {
+    match language {
+        Language::En => format!(
+            "Delete the recovery copy of “{name}” from {when}?\n\nThis cannot be undone. The original file on disk is not changed."
+        ),
+        Language::Ru => format!(
+            "Удалить копию восстановления «{name}» от {when}?\n\nЭто действие нельзя отменить. Исходный файл на диске не изменится."
+        ),
+    }
+}
+
+const ENGLISH_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const RUSSIAN_MONTHS: [&str; 12] = [
+    "янв.",
+    "февр.",
+    "мар.",
+    "апр.",
+    "мая",
+    "июня",
+    "июля",
+    "авг.",
+    "сент.",
+    "окт.",
+    "нояб.",
+    "дек.",
+];
+
+/// Formats a local date and time for a recovery snapshot, e.g.
+/// `Dec 29, 2026, 14:05` (English) or `29 дек. 2026 г., 14:05` (Russian).
+/// Out-of-range months clamp to January/December.
+pub fn format_snapshot_time(
+    language: Language,
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+) -> String {
+    let month_index = (month.clamp(1, 12) - 1) as usize;
+    match language {
+        Language::En => format!(
+            "{} {day}, {year}, {hour:02}:{minute:02}",
+            ENGLISH_MONTHS[month_index]
+        ),
+        Language::Ru => format!(
+            "{day} {} {year} г., {hour:02}:{minute:02}",
+            RUSSIAN_MONTHS[month_index]
+        ),
+    }
+}
+
+/// Fallback text when a snapshot timestamp cannot be converted.
+const UNKNOWN_SNAPSHOT_TIME: &str = "—";
+
+/// Formats a snapshot's `saved_at_ms` Unix timestamp as local date and time.
+/// On Windows the conversion uses `FileTimeToSystemTime` followed by
+/// `SystemTimeToTzSpecificLocalTime` (current time zone). Other platforms use
+/// a pure UTC civil-time conversion. Impossible timestamps return `—`.
+pub fn format_snapshot_time_ms(language: Language, saved_at_ms: u64) -> String {
+    match local_snapshot_date_time(saved_at_ms) {
+        Some((year, month, day, hour, minute)) => {
+            format_snapshot_time(language, year, month, day, hour, minute)
+        }
+        None => UNKNOWN_SNAPSHOT_TIME.to_string(),
+    }
+}
+
+/// Converts Unix milliseconds to local `(year, month, day, hour, minute)`.
+#[cfg(windows)]
+fn local_snapshot_date_time(saved_at_ms: u64) -> Option<(i32, u32, u32, u32, u32)> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // Windows FILETIME counts 100 ns intervals since 1601-01-01 UTC; the Unix
+    // epoch is 116_444_736_000_000_000 such intervals later.
+    const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
+    let ticks = saved_at_ms
+        .checked_mul(10_000)
+        .and_then(|millis| millis.checked_add(UNIX_EPOCH_FILETIME))?;
+    let filetime = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    // SAFETY: `filetime` and `utc` are valid stack values owned by this
+    // function; the API only reads the FILETIME, writes the SYSTEMTIME and
+    // reports failure through its return value.
+    unsafe { FileTimeToSystemTime(&filetime, &mut utc) }.ok()?;
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: `None` passes a null TIME_ZONE_INFORMATION pointer, selecting
+    // the current time zone; `utc` and `local` are valid stack values.
+    unsafe { SystemTimeToTzSpecificLocalTime(None, &utc, &mut local) }.ok()?;
+    Some((
+        i32::from(local.wYear),
+        u32::from(local.wMonth),
+        u32::from(local.wDay),
+        u32::from(local.wHour),
+        u32::from(local.wMinute),
+    ))
+}
+
+/// Converts Unix milliseconds to UTC `(year, month, day, hour, minute)` using
+/// Howard Hinnant's civil-from-days algorithm. Used directly on non-Windows
+/// platforms (documented UTC fallback) and unit-tested on every platform.
+#[cfg(any(not(windows), test))]
+fn utc_snapshot_date_time(saved_at_ms: u64) -> Option<(i32, u32, u32, u32, u32)> {
+    // 9999-12-31T23:59:59Z, the largest year SYSTEMTIME represents.
+    const MAX_UNIX_SECONDS: u64 = 253_402_300_799;
+    let seconds = saved_at_ms / 1000;
+    if seconds > MAX_UNIX_SECONDS {
+        return None;
+    }
+    let days = (seconds / 86_400) as i64;
+    let seconds_of_day = (seconds % 86_400) as u32;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = year + i64::from(month <= 2);
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    Some((
+        year as i32,
+        month as u32,
+        day as u32,
+        seconds_of_day / 3600,
+        (seconds_of_day % 3600) / 60,
+    ))
+}
+
+/// Converts Unix milliseconds to local `(year, month, day, hour, minute)`.
+/// Non-Windows platforms have no OS time-zone conversion here, so they fall
+/// back to deterministic UTC components.
+#[cfg(not(windows))]
+fn local_snapshot_date_time(saved_at_ms: u64) -> Option<(i32, u32, u32, u32, u32)> {
+    utc_snapshot_date_time(saved_at_ms)
+}
+
 /// Unsaved-changes dialog message, with an extra warning when the latest
 /// changes could not be copied to the local recovery folder.
 pub fn unsaved_message(language: Language, recovery_failed: bool) -> String {
@@ -1048,6 +1278,43 @@ pub fn replace_all_message(language: Language, count: usize, name: &str) -> Stri
             )
         }
     }
+}
+
+/// Formats up to the first three names for a startup session notice; when more
+/// names exist, `, …` follows the third one.
+pub fn format_session_names(names: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let listed = names
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > SHOWN {
+        format!("{listed}, …")
+    } else {
+        listed
+    }
+}
+
+/// Startup notice when session files could not be reopened because they were
+/// not found (all skipped files were missing).
+pub fn session_missing_notice(language: Language, names: &[String]) -> String {
+    let prefix = text(language, Key::SessionMissingNotice);
+    if names.is_empty() {
+        return prefix.to_string();
+    }
+    format!("{prefix} {}", format_session_names(names))
+}
+
+/// Startup notice when session files were skipped for reasons other than a
+/// missing file (for example an ambiguous legacy encoding or a read error).
+pub fn session_skipped_notice(language: Language, names: &[String]) -> String {
+    let prefix = text(language, Key::SessionSkippedNotice);
+    if names.is_empty() {
+        return prefix.to_string();
+    }
+    format!("{prefix} {}", format_session_names(names))
 }
 
 /// Summary of the effective editor font while following RustyFiles:
@@ -1756,6 +2023,47 @@ mod tests {
     }
 
     #[test]
+    fn session_restore_labels_and_notices_are_localized() {
+        assert_eq!(
+            text(Language::En, Key::SettingsRestoreSession),
+            "Restore last session"
+        );
+        assert_eq!(
+            text(Language::Ru, Key::SettingsRestoreSession),
+            "Восстанавливать последнюю сессию"
+        );
+        let names = vec!["notes.txt".to_string(), "todo.txt".to_string()];
+        assert_eq!(
+            session_missing_notice(Language::En, &names),
+            "Not reopened (not found): notes.txt, todo.txt"
+        );
+        assert_eq!(
+            session_missing_notice(Language::Ru, &names),
+            "Не открыты (не найдены): notes.txt, todo.txt"
+        );
+        assert_eq!(
+            session_skipped_notice(Language::En, &names),
+            "Not restored: notes.txt, todo.txt"
+        );
+        assert_eq!(
+            session_skipped_notice(Language::Ru, &names),
+            "Не восстановлены: notes.txt, todo.txt"
+        );
+        let many: Vec<String> = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        assert_eq!(format_session_names(&many), "a.txt, b.txt, c.txt, …");
+        assert_eq!(
+            session_missing_notice(Language::En, &many),
+            "Not reopened (not found): a.txt, b.txt, c.txt, …"
+        );
+        assert_eq!(format_session_names(&names[..1]), "notes.txt");
+        assert_eq!(format_session_names(&[]), "");
+        assert_eq!(session_skipped_notice(Language::En, &[]), "Not restored:");
+    }
+
+    #[test]
     fn line_numbers_label_is_localized() {
         assert_eq!(text(Language::En, Key::ItemLineNumbers), "Line Numbers");
         assert_eq!(text(Language::Ru, Key::ItemLineNumbers), "Номера строк");
@@ -1823,5 +2131,194 @@ mod tests {
         let ru_many = drop_too_many_message(Language::Ru, 24, 20);
         assert!(ru_many.contains("24") && ru_many.contains("20"));
         assert_ne!(ru_many, en_many);
+    }
+
+    #[test]
+    fn snapshot_time_formatting_matches_localized_examples() {
+        assert_eq!(
+            format_snapshot_time(Language::En, 2026, 12, 29, 14, 5),
+            "Dec 29, 2026, 14:05"
+        );
+        assert_eq!(
+            format_snapshot_time(Language::Ru, 2026, 12, 29, 14, 5),
+            "29 дек. 2026 г., 14:05"
+        );
+        assert_eq!(
+            format_snapshot_time(Language::En, 2026, 1, 1, 0, 0),
+            "Jan 1, 2026, 00:00"
+        );
+        assert_eq!(
+            format_snapshot_time(Language::Ru, 2026, 1, 1, 0, 0),
+            "1 янв. 2026 г., 00:00"
+        );
+        assert_eq!(
+            format_snapshot_time(Language::En, 2026, 5, 9, 12, 5),
+            "May 9, 2026, 12:05"
+        );
+        assert_eq!(
+            format_snapshot_time(Language::Ru, 2026, 5, 9, 12, 5),
+            "9 мая 2026 г., 12:05"
+        );
+        assert_eq!(
+            format_snapshot_time(Language::Ru, 2026, 6, 30, 23, 59),
+            "30 июня 2026 г., 23:59"
+        );
+        assert_eq!(
+            format_snapshot_time(Language::Ru, 2026, 7, 1, 9, 7),
+            "1 июля 2026 г., 09:07"
+        );
+        let expected_en = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let expected_ru = [
+            "янв.",
+            "февр.",
+            "мар.",
+            "апр.",
+            "мая",
+            "июня",
+            "июля",
+            "авг.",
+            "сент.",
+            "окт.",
+            "нояб.",
+            "дек.",
+        ];
+        for index in 0..12 {
+            let month = index as u32 + 1;
+            let en = format_snapshot_time(Language::En, 2026, month, 15, 8, 4);
+            assert_eq!(en, format!("{} 15, 2026, 08:04", expected_en[index]));
+            let ru = format_snapshot_time(Language::Ru, 2026, month, 15, 8, 4);
+            assert_eq!(ru, format!("15 {} 2026 г., 08:04", expected_ru[index]));
+        }
+        // Out-of-range months clamp to January/December instead of panicking.
+        assert_eq!(
+            format_snapshot_time(Language::En, 2026, 0, 1, 0, 0),
+            "Jan 1, 2026, 00:00"
+        );
+        assert_eq!(
+            format_snapshot_time(Language::En, 2026, 13, 1, 0, 0),
+            "Dec 1, 2026, 00:00"
+        );
+    }
+
+    #[test]
+    fn snapshot_time_ms_conversion_is_safe_and_localized() {
+        let en = format_snapshot_time_ms(Language::En, 1_767_000_000_000);
+        assert_ne!(en, UNKNOWN_SNAPSHOT_TIME);
+        assert!(en.contains(':'), "time present: {en}");
+        assert!(en.contains(", 2025,"), "year present: {en}");
+        let ru = format_snapshot_time_ms(Language::Ru, 1_767_000_000_000);
+        assert!(ru.contains(" г., "), "{ru}");
+        assert_ne!(en, ru);
+        // Unix epoch and huge out-of-range values never panic.
+        assert_ne!(
+            format_snapshot_time_ms(Language::En, 0),
+            UNKNOWN_SNAPSHOT_TIME
+        );
+        assert_eq!(
+            format_snapshot_time_ms(Language::En, u64::MAX),
+            UNKNOWN_SNAPSHOT_TIME
+        );
+        assert_eq!(
+            format_snapshot_time_ms(Language::Ru, u64::MAX),
+            UNKNOWN_SNAPSHOT_TIME
+        );
+        // The pure civil conversion matches known UTC instants on every
+        // platform (and is the documented non-Windows fallback).
+        assert_eq!(utc_snapshot_date_time(0), Some((1970, 1, 1, 0, 0)));
+        assert_eq!(utc_snapshot_date_time(86_400_000), Some((1970, 1, 2, 0, 0)));
+        assert_eq!(
+            utc_snapshot_date_time(1_767_000_000_000),
+            Some((2025, 12, 29, 9, 20))
+        );
+        assert_eq!(utc_snapshot_date_time(u64::MAX), None);
+        #[cfg(not(windows))]
+        {
+            // The non-Windows fallback formats deterministic UTC time.
+            assert_eq!(
+                format_snapshot_time_ms(Language::En, 0),
+                "Jan 1, 1970, 00:00"
+            );
+            assert_eq!(
+                format_snapshot_time_ms(Language::En, 86_400_000),
+                "Jan 2, 1970, 00:00"
+            );
+            assert_eq!(
+                format_snapshot_time_ms(Language::En, 1_767_000_000_000),
+                "Dec 29, 2025, 09:20"
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_manager_labels_and_delete_message_are_localized() {
+        let pairs = [
+            (
+                Key::ItemRecoverySnapshots,
+                "Recovery Snapshots…",
+                "Снимки восстановления…",
+            ),
+            (
+                Key::RecoveryManagerTitle,
+                "Recovery snapshots",
+                "Снимки восстановления",
+            ),
+            (
+                Key::RecoveryManagerEmptyTitle,
+                "No recovery snapshots",
+                "Снимков восстановления нет",
+            ),
+            (Key::RecoveryManagerRefresh, "Refresh", "Обновить"),
+            (
+                Key::RecoverySnapshotNoPath,
+                "Unsaved document",
+                "Несохранённый документ",
+            ),
+            (
+                Key::RecoverySnapshotLive,
+                "Open in another window",
+                "Открыт в другом окне",
+            ),
+            (Key::ButtonDelete, "Delete", "Удалить"),
+            (
+                Key::RecoveryDeleteTitle,
+                "Delete recovery snapshot?",
+                "Удалить снимок восстановления?",
+            ),
+        ];
+        for (key, english, russian) in pairs {
+            assert_eq!(text(Language::En, key), english, "{key:?}");
+            assert_eq!(text(Language::Ru, key), russian, "{key:?}");
+            assert!(Key::ALL.contains(&key), "{key:?} missing from Key::ALL");
+        }
+        for key in [
+            Key::RecoveryManagerIntro,
+            Key::RecoveryManagerEmptyNote,
+            Key::RecoveryManagerLoadError,
+        ] {
+            assert!(!text(Language::En, key).trim().is_empty(), "{key:?}");
+            assert!(!text(Language::Ru, key).trim().is_empty(), "{key:?}");
+            assert_ne!(text(Language::En, key), text(Language::Ru, key), "{key:?}");
+        }
+        let empty_note_en = text(Language::En, Key::RecoveryManagerEmptyNote);
+        assert!(empty_note_en.contains("other rustypad windows"));
+        assert!(empty_note_en.contains("still open"));
+        assert!(empty_note_en.contains("not listed"));
+        let empty_note_ru = text(Language::Ru, Key::RecoveryManagerEmptyNote);
+        assert!(empty_note_ru.contains("других окон"));
+        assert!(empty_note_ru.contains("ещё открытых"));
+        assert!(empty_note_ru.contains("не входят"));
+        let en = recovery_delete_message(Language::En, "notes.txt", "Dec 29, 2026, 14:05");
+        assert!(en.contains("notes.txt"));
+        assert!(en.contains("Dec 29, 2026, 14:05"));
+        assert!(en.contains("cannot be undone"));
+        assert!(en.contains("disk is not changed"));
+        let ru = recovery_delete_message(Language::Ru, "notes.txt", "29 дек. 2026 г., 14:05");
+        assert!(ru.contains("notes.txt"));
+        assert!(ru.contains("29 дек. 2026 г., 14:05"));
+        assert!(ru.contains("нельзя отменить"));
+        assert!(ru.contains("не изменится"));
+        assert_ne!(en, ru);
     }
 }

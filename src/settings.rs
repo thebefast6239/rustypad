@@ -1,17 +1,18 @@
 //! Persistent editor settings stored as JSON in the user's profile.
 //!
 //! rustypad never stores document contents here. Only presentation preferences
-//! (appearance mode, local theme, word wrap, line numbers and the optional
-//! editor font/size override) are kept. Appearance defaults to following
-//! RustyFiles' `look.json`; a local theme and editor typography overrides are
-//! explicit choices the user makes from the Settings menu.
+//! (appearance mode, local theme, word wrap, line numbers, the optional editor
+//! font/size override and the session-restore toggle) are kept. Appearance
+//! defaults to following RustyFiles' `look.json`; a local theme and editor
+//! typography overrides are explicit choices the user makes from the Settings
+//! menu.
 //!
 //! Settings live in `%APPDATA%\rustypad\settings.json` on Windows, outside the
 //! versioned add-on folder so updates and removals never touch them. An earlier
 //! 0.1.0 build stored the file in `%APPDATA%\RustyPad\settings.json`; it is
 //! read once as a fallback and left untouched. `RUSTYPAD_CONFIG_DIR` redirects
-//! settings (and the recent-files list and recovery snapshots) to an isolated
-//! folder for tests.
+//! settings (and the recent-files list, recovery snapshots and session files)
+//! to an isolated folder for tests.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -81,6 +82,8 @@ pub struct Settings {
     /// Explicit editor font size in logical pixels (9..=32); `None` follows
     /// `text_percent`. Out-of-range persisted values normalize to `None`.
     pub editor_font_size: Option<u16>,
+    /// Reopen the saved-path tabs of the last dead rustypad process on startup.
+    pub restore_session: bool,
 }
 
 impl Default for Settings {
@@ -92,6 +95,7 @@ impl Default for Settings {
             line_numbers: true,
             editor_font: None,
             editor_font_size: None,
+            restore_session: true,
         }
     }
 }
@@ -137,6 +141,9 @@ impl Settings {
             .and_then(|size| u16::try_from(size).ok())
         {
             settings.editor_font_size = fonts::normalize_override_size(size);
+        }
+        if let Some(restore_session) = object.get("restore_session").and_then(|v| v.as_bool()) {
+            settings.restore_session = restore_session;
         }
         if let Some(theme) = object
             .get("theme")
@@ -267,6 +274,30 @@ impl Settings {
         }
     }
 
+    /// Directory for per-process session metadata files. It sits beside the
+    /// recovery folder (or under `%LOCALAPPDATA%\rustypad\session`, falling
+    /// back to `%APPDATA%\rustypad\session`), never inside the versioned
+    /// add-on folder. `RUSTYPAD_CONFIG_DIR` redirects it to `<dir>\session`.
+    pub fn session_dir() -> Option<PathBuf> {
+        let override_dir = Self::config_override();
+        #[cfg(windows)]
+        {
+            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+            session_dir_in(
+                override_dir.as_deref(),
+                local.as_deref(),
+                appdata.as_deref(),
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            session_dir_in(override_dir.as_deref(), data.as_deref(), home.as_deref())
+        }
+    }
+
     /// Directory for unsaved-document recovery snapshots. It sits beside the
     /// settings (or under `%LOCALAPPDATA%\rustypad\recovery`), never inside the
     /// versioned add-on folder.
@@ -385,6 +416,42 @@ pub fn recovery_dir_in(
     Some(base.join("rustypad").join("recovery"))
 }
 
+/// Pure Windows session directory rule.
+#[cfg(windows)]
+pub fn session_dir_in(
+    override_dir: Option<&Path>,
+    local_appdata: Option<&Path>,
+    appdata: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = override_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        return Some(dir.join("session"));
+    }
+    let base = local_appdata
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .or_else(|| appdata.filter(|dir| !dir.as_os_str().is_empty()))?;
+    Some(base.join("rustypad").join("session"))
+}
+
+/// Pure non-Windows session directory rule.
+#[cfg(not(windows))]
+pub fn session_dir_in(
+    override_dir: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = override_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        return Some(dir.join("session"));
+    }
+    let base = if let Some(dir) = xdg_data_home.filter(|dir| !dir.as_os_str().is_empty()) {
+        dir.to_path_buf()
+    } else {
+        home.filter(|dir| !dir.as_os_str().is_empty())?
+            .join(".local")
+            .join("share")
+    };
+    Some(base.join("rustypad").join("session"))
+}
+
 /// Reads `CONFIG_DIR_ENV` from a supplied environment value (used by tests and
 /// callers holding an alternative environment).
 pub fn override_from_env_value(value: Option<&OsStr>) -> Option<PathBuf> {
@@ -418,6 +485,7 @@ mod tests {
         assert!(settings.line_numbers);
         assert_eq!(settings.editor_font, None);
         assert_eq!(settings.editor_font_size, None);
+        assert!(settings.restore_session);
     }
 
     #[test]
@@ -431,6 +499,7 @@ mod tests {
             line_numbers: false,
             editor_font: Some("Cascadia Mono".to_string()),
             editor_font_size: Some(18),
+            restore_session: false,
         };
         settings.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), settings);
@@ -440,6 +509,43 @@ mod tests {
         assert!(text.contains("\"line_numbers\": false"));
         assert!(text.contains("\"editor_font\": \"Cascadia Mono\""));
         assert!(text.contains("\"editor_font_size\": 18"));
+        assert!(text.contains("\"restore_session\": false"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_session_defaults_on_and_parses_leniently() {
+        assert!(Settings::default().restore_session);
+        let legacy = Settings::parse_json(
+            br#"{"appearance":"follow_rusty_files","theme":"system","word_wrap":true,"line_numbers":true}"#,
+        );
+        assert!(
+            legacy.restore_session,
+            "existing settings keep session restore on"
+        );
+        assert!(!Settings::parse_json(br#"{"restore_session":false}"#).restore_session);
+        assert!(Settings::parse_json(br#"{"restore_session":true}"#).restore_session);
+        // Wrong types and unknown future values keep the safe default.
+        for json in [
+            br#"{"restore_session":"false"}"#.as_slice(),
+            br#"{"restore_session":0}"#,
+            br#"{"restore_session":null}"#,
+        ] {
+            assert!(Settings::parse_json(json).restore_session, "{json:?}");
+        }
+
+        let dir = temp_dir("restore-session-roundtrip");
+        let path = dir.join("settings.json");
+        let off = Settings {
+            restore_session: false,
+            ..Settings::default()
+        };
+        off.save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path), off);
+        let default = Settings::default();
+        default.save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path), default);
+        assert!(Settings::load_from(&path).restore_session);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -612,6 +718,36 @@ mod tests {
             ))
         );
         assert_eq!(
+            session_dir_in(Some(override_dir), Some(local), Some(appdata)),
+            Some(PathBuf::from(r"C:\Tests\cfg\session"))
+        );
+        assert_eq!(
+            session_dir_in(None, Some(local), Some(appdata)),
+            Some(PathBuf::from(r"C:\Users\me\AppData\Local\rustypad\session"))
+        );
+        assert_eq!(
+            session_dir_in(None, None, Some(appdata)),
+            Some(PathBuf::from(
+                r"C:\Users\me\AppData\Roaming\rustypad\session"
+            ))
+        );
+        assert_eq!(session_dir_in(None, None, None), None);
+        assert_eq!(
+            session_dir_in(Some(Path::new("")), Some(local), None),
+            session_dir_in(None, Some(local), None)
+        );
+        // The live session folder sits beside the recovery folder.
+        match (Settings::session_dir(), Settings::recovery_dir()) {
+            (Some(session), Some(recovery)) => {
+                assert_eq!(session.file_name(), Some(OsStr::new("session")));
+                assert_eq!(session.parent(), recovery.parent());
+            }
+            (None, None) => {}
+            (session, recovery) => {
+                panic!("session dir {session:?} and recovery dir {recovery:?} disagree")
+            }
+        }
+        assert_eq!(
             override_from_env_value(Some(OsStr::new("  "))),
             Some(PathBuf::from("  "))
         );
@@ -670,5 +806,26 @@ mod tests {
             Some(PathBuf::from("/home/me/.config/rustypad/recent.json"))
         );
         assert_eq!(recent_path_in(None, None, None), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn session_dir_non_windows_lives_beside_recovery_and_respects_override() {
+        let override_dir = Path::new("/tests/cfg");
+        let xdg = Path::new("/home/me/.local/share");
+        let home = Path::new("/home/me");
+        assert_eq!(
+            session_dir_in(Some(override_dir), Some(xdg), Some(home)),
+            Some(PathBuf::from("/tests/cfg/session"))
+        );
+        assert_eq!(
+            session_dir_in(None, Some(xdg), Some(home)),
+            Some(PathBuf::from("/home/me/.local/share/rustypad/session"))
+        );
+        assert_eq!(
+            session_dir_in(None, None, Some(home)),
+            Some(PathBuf::from("/home/me/.local/share/rustypad/session"))
+        );
+        assert_eq!(session_dir_in(None, None, None), None);
     }
 }
