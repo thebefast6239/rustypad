@@ -535,6 +535,45 @@ fn utf8_rescue_action(current: TextEncoding) -> Utf8Rescue {
     }
 }
 
+/// Language-free content of a message dialog or queued notice.
+///
+/// Titles and messages are rendered from these fields every frame with
+/// [`notice_title`] and [`notice_message`], so a live `look.json` language
+/// switch updates an open dialog or queued notice without recreating it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NoticeContent {
+    /// One or more files failed to open; the title is the "too large" variant
+    /// only when every failure is a size refusal.
+    ReadErrors(Vec<(String, ReadFileError)>),
+    /// Reopening a tab with a chosen encoding failed.
+    ReadError(ReadFileError),
+    /// Reloading a changed file from disk failed.
+    ReloadError(ReadFileError),
+    /// Saving failed for a reason without a dedicated conflict dialog.
+    SaveError(SaveError),
+    /// Save As found that the chosen symbolic link had been retargeted.
+    SaveAsRetargeted {
+        /// Display name of the chosen destination file.
+        name: String,
+    },
+    /// The native Open/Save dialog could not be shown.
+    FileDialogError,
+    /// A drop skipped folders; any dropped files were still opened.
+    DropFolders {
+        /// Number of skipped folders.
+        count: usize,
+    },
+    /// A drop exceeded the per-drop file limit.
+    DropTooMany {
+        /// Total distinct file paths dropped.
+        total_files: usize,
+        /// Maximum number of files opened per drop.
+        max: usize,
+    },
+    /// Outcome of a Windows "default text editor" change.
+    DefaultsOutcome(Key),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Dialog {
     Unsaved {
@@ -548,12 +587,10 @@ enum Dialog {
         encoding_override: Option<TextEncoding>,
     },
     StartupOpenError {
-        title: String,
-        message: String,
+        content: NoticeContent,
     },
     Message {
-        title: String,
-        message: String,
+        content: NoticeContent,
     },
     Recovered {
         record: RecoveryRecord,
@@ -1338,10 +1375,11 @@ pub struct Editor {
     /// menu opens and again after the list changes; `menu_rows` never touches
     /// the filesystem per frame.
     recent_menu: Option<Vec<RecentEntry>>,
-    /// Localized notices queued by a drop (skipped folders, excess files).
-    /// Shown one after another as modal dialogs once the open batch finishes
-    /// and no other dialog is open.
-    pending_notices: Vec<(String, String)>,
+    /// Structured notices queued by a drop (skipped folders, excess files).
+    /// Rendered in the current interface language and shown one after another
+    /// as modal dialogs once the open batch finishes and no other dialog is
+    /// open.
+    pending_notices: Vec<NoticeContent>,
     settings: Settings,
     startup: StartupOptions,
     appearance: ResolvedAppearance,
@@ -1481,6 +1519,56 @@ fn open_error_message(language: Language, errors: &[(String, ReadFileError)]) ->
             .map(|(name, error)| format!("{name}: {}", i18n::read_error_message(language, error)))
             .collect::<Vec<_>>()
             .join("\n\n"),
+    }
+}
+
+/// Localized title for a structured dialog/notice, evaluated at render time.
+fn notice_title(content: &NoticeContent, language: Language) -> &'static str {
+    match content {
+        NoticeContent::ReadErrors(errors) => open_error_title(language, errors),
+        NoticeContent::ReadError(error) => {
+            if is_too_large_error(error) {
+                i18n::text(language, Key::ErrorTooLargeTitle)
+            } else {
+                i18n::text(language, Key::ErrorOpenTitle)
+            }
+        }
+        NoticeContent::ReloadError(error) => {
+            if is_too_large_error(error) {
+                i18n::text(language, Key::ErrorTooLargeTitle)
+            } else {
+                i18n::text(language, Key::ErrorReloadTitle)
+            }
+        }
+        NoticeContent::SaveError(_) | NoticeContent::SaveAsRetargeted { .. } => {
+            i18n::text(language, Key::ErrorSaveTitle)
+        }
+        NoticeContent::FileDialogError => i18n::text(language, Key::FileDialogErrorTitle),
+        NoticeContent::DropFolders { .. } => i18n::text(language, Key::DropFoldersTitle),
+        NoticeContent::DropTooMany { .. } => i18n::text(language, Key::DropTooManyTitle),
+        NoticeContent::DefaultsOutcome(_) => i18n::text(language, Key::TextDefaults),
+    }
+}
+
+/// Localized message for a structured dialog/notice, evaluated at render time.
+fn notice_message(content: &NoticeContent, language: Language) -> String {
+    match content {
+        NoticeContent::ReadErrors(errors) => open_error_message(language, errors),
+        NoticeContent::ReadError(error) | NoticeContent::ReloadError(error) => {
+            i18n::read_error_message(language, error)
+        }
+        NoticeContent::SaveError(error) => i18n::save_error_message(language, error),
+        NoticeContent::SaveAsRetargeted { name } => {
+            i18n::save_as_retargeted_message(language, name)
+        }
+        NoticeContent::FileDialogError => {
+            i18n::text(language, Key::FileDialogErrorMessage).to_string()
+        }
+        NoticeContent::DropFolders { count } => i18n::drop_folders_message(language, *count),
+        NoticeContent::DropTooMany { total_files, max } => {
+            i18n::drop_too_many_message(language, *total_files, *max)
+        }
+        NoticeContent::DefaultsOutcome(key) => i18n::text(language, *key).to_string(),
     }
 }
 
@@ -2786,12 +2874,11 @@ impl Editor {
             self.flush_pending_notice(window, cx);
             return;
         }
-        let title = open_error_title(self.language, &batch.errors).to_string();
-        let message = open_error_message(self.language, &batch.errors);
+        let notice = NoticeContent::ReadErrors(batch.errors);
         if batch.startup && !batch.opened_any {
-            self.open_dialog(Dialog::StartupOpenError { title, message }, window, cx);
+            self.open_dialog(Dialog::StartupOpenError { content: notice }, window, cx);
         } else {
-            self.open_dialog(Dialog::Message { title, message }, window, cx);
+            self.open_dialog(Dialog::Message { content: notice }, window, cx);
         }
     }
 
@@ -6004,21 +6091,10 @@ impl Editor {
         self.close_dialog(window, cx);
     }
 
-    fn show_error(
-        &mut self,
-        title: &str,
-        message: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_dialog(
-            Dialog::Message {
-                title: title.to_string(),
-                message,
-            },
-            window,
-            cx,
-        );
+    /// Opens a modal message dialog whose text is rendered from structured
+    /// content in the current interface language.
+    fn show_notice(&mut self, content: NoticeContent, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(Dialog::Message { content }, window, cx);
     }
 
     // ------------------------------------------------------------ recent files and drop
@@ -6067,10 +6143,10 @@ impl Editor {
         cx.notify();
     }
 
-    /// Queues a localized notice dialog to show after the current open batch
+    /// Queues a structured notice dialog to show after the current open batch
     /// and any earlier dialog have finished.
-    fn queue_notice(&mut self, title: String, message: String) {
-        self.pending_notices.push((title, message));
+    fn queue_notice(&mut self, content: NoticeContent) {
+        self.pending_notices.push(content);
     }
 
     /// Shows the next queued notice when no modal dialog, picker, open batch,
@@ -6089,8 +6165,8 @@ impl Editor {
         if self.pending_notices.is_empty() {
             return;
         }
-        let (title, message) = self.pending_notices.remove(0);
-        self.open_dialog(Dialog::Message { title, message }, window, cx);
+        let content = self.pending_notices.remove(0);
+        self.open_dialog(Dialog::Message { content }, window, cx);
     }
 
     /// Whether a drag-and-drop can be accepted right now: no modal dialog,
@@ -6126,15 +6202,15 @@ impl Editor {
         // beyond the cap, for the "too many files" notice.
         let total_files = classified.files.len() + classified.excess;
         if classified.folders > 0 {
-            let title = i18n::text(self.language, Key::DropFoldersTitle).to_string();
-            let message = i18n::drop_folders_message(self.language, classified.folders);
-            self.queue_notice(title, message);
+            self.queue_notice(NoticeContent::DropFolders {
+                count: classified.folders,
+            });
         }
         if classified.excess > 0 {
-            let title = i18n::text(self.language, Key::DropTooManyTitle).to_string();
-            let message =
-                i18n::drop_too_many_message(self.language, total_files, workspace::MAX_DROP_FILES);
-            self.queue_notice(title, message);
+            self.queue_notice(NoticeContent::DropTooMany {
+                total_files,
+                max: workspace::MAX_DROP_FILES,
+            });
         }
         if classified.files.is_empty() {
             // Only folders (or empty paths) were dropped: show the notice
@@ -6189,9 +6265,7 @@ impl Editor {
     }
 
     fn show_file_dialog_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = i18n::text(self.language, Key::FileDialogErrorTitle).to_string();
-        let message = i18n::text(self.language, Key::FileDialogErrorMessage).to_string();
-        self.show_error(&title, message, window, cx);
+        self.show_notice(NoticeContent::FileDialogError, window, cx);
     }
 
     fn begin_save_as(
@@ -6509,10 +6583,8 @@ impl Editor {
                 // The chosen Save As link changed while saving. Reloading it
                 // would load that link's target into this document and discard
                 // edits, so only report the error.
-                let title = i18n::text(self.language, Key::ErrorSaveTitle).to_string();
                 let name = error_file_label(&path);
-                let message = i18n::save_as_retargeted_message(self.language, &name);
-                self.show_error(&title, message, window, cx);
+                self.show_notice(NoticeContent::SaveAsRetargeted { name }, window, cx);
                 return;
             }
             self.open_dialog(
@@ -6527,9 +6599,7 @@ impl Editor {
                 cx,
             );
         } else {
-            let title = i18n::text(self.language, Key::ErrorSaveTitle).to_string();
-            let message = i18n::save_error_message(self.language, &error);
-            self.show_error(&title, message, window, cx);
+            self.show_notice(NoticeContent::SaveError(error), window, cx);
         }
     }
 
@@ -6646,14 +6716,7 @@ impl Editor {
                 self.begin_encoding_chooser(tab_id, EncodingMode::Reopen, window, cx);
             }
             Err(error) => {
-                let title_key = if is_too_large_error(&error) {
-                    Key::ErrorTooLargeTitle
-                } else {
-                    Key::ErrorReloadTitle
-                };
-                let title = i18n::text(self.language, title_key).to_string();
-                let message = i18n::read_error_message(self.language, &error);
-                self.show_error(&title, message, window, cx);
+                self.show_notice(NoticeContent::ReloadError(error), window, cx);
             }
         }
     }
@@ -6907,14 +6970,7 @@ impl Editor {
                 cx.notify();
             }
             Err(error) => {
-                let title = if is_too_large_error(&error) {
-                    i18n::text(self.language, Key::ErrorTooLargeTitle)
-                } else {
-                    i18n::text(self.language, Key::ErrorOpenTitle)
-                }
-                .to_string();
-                let message = i18n::read_error_message(self.language, &error);
-                self.show_error(&title, message, window, cx);
+                self.show_notice(NoticeContent::ReadError(error), window, cx);
             }
         }
     }
@@ -7810,7 +7866,7 @@ impl Editor {
             let _ = cx.update(|window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.picker_busy = false;
-                    let message = match result {
+                    let outcome = match result {
                         Err(_) if crate::associations::isolated() => Key::DefaultsIsolated,
                         Err(_) => Key::DefaultsError,
                         Ok(()) if remove => Key::DefaultsRemoved,
@@ -7820,14 +7876,7 @@ impl Editor {
                             return;
                         }
                     };
-                    this.open_dialog(
-                        Dialog::Message {
-                            title: i18n::text(this.language, Key::TextDefaults).to_owned(),
-                            message: i18n::text(this.language, message).to_owned(),
-                        },
-                        window,
-                        cx,
-                    );
+                    this.show_notice(NoticeContent::DefaultsOutcome(outcome), window, cx);
                 });
             });
         })
@@ -8771,6 +8820,267 @@ mod tests {
         };
         assert_eq!(skipped.text(Language::En), "Not restored: legacy.txt");
         assert_eq!(skipped.text(Language::Ru), "Не восстановлены: legacy.txt");
+    }
+
+    #[test]
+    fn structured_notices_render_localized_titles_and_messages() {
+        let path = PathBuf::from(r"C:\Notes\a.txt");
+        let not_found = ReadFileError::NotFound(path.clone());
+        let too_large_error = ReadFileError::TooLarge {
+            path: PathBuf::from("big.bin"),
+            size: MAX_FILE_SIZE + 1,
+        };
+        let cases = vec![
+            (
+                "single read error",
+                NoticeContent::ReadErrors(vec![("a.txt".to_string(), not_found.clone())]),
+            ),
+            (
+                "all too large",
+                NoticeContent::ReadErrors(vec![("big.bin".to_string(), too_large_error.clone())]),
+            ),
+            (
+                "mixed read errors",
+                NoticeContent::ReadErrors(vec![
+                    ("a.txt".to_string(), not_found.clone()),
+                    ("big.bin".to_string(), too_large_error.clone()),
+                ]),
+            ),
+            ("read error", NoticeContent::ReadError(not_found.clone())),
+            (
+                "reload error",
+                NoticeContent::ReloadError(not_found.clone()),
+            ),
+            (
+                "save error",
+                NoticeContent::SaveError(SaveError::ReadOnly(path.clone())),
+            ),
+            (
+                "save as retargeted",
+                NoticeContent::SaveAsRetargeted {
+                    name: "chosen.txt".to_string(),
+                },
+            ),
+            ("file dialog error", NoticeContent::FileDialogError),
+            ("drop folders", NoticeContent::DropFolders { count: 3 }),
+            (
+                "drop too many",
+                NoticeContent::DropTooMany {
+                    total_files: 24,
+                    max: 20,
+                },
+            ),
+            (
+                "defaults removed",
+                NoticeContent::DefaultsOutcome(Key::DefaultsRemoved),
+            ),
+            (
+                "defaults error",
+                NoticeContent::DefaultsOutcome(Key::DefaultsError),
+            ),
+            (
+                "defaults manual",
+                NoticeContent::DefaultsOutcome(Key::DefaultsManual),
+            ),
+            (
+                "defaults isolated",
+                NoticeContent::DefaultsOutcome(Key::DefaultsIsolated),
+            ),
+        ];
+        // Every structured notice renders non-empty text in every supported
+        // language.
+        for &language in &Language::ALL {
+            for (label, content) in &cases {
+                assert!(
+                    !notice_title(content, language).trim().is_empty(),
+                    "{label} {language:?}: empty title"
+                );
+                assert!(
+                    !notice_message(content, language).trim().is_empty(),
+                    "{label} {language:?}: empty message"
+                );
+            }
+        }
+
+        // Representative translations differ from English and match the i18n
+        // helpers for the same structured data.
+        let translated = [Language::Ru, Language::DeDe, Language::ZhHans, Language::Ar];
+        for language in [
+            Language::En,
+            Language::Ru,
+            Language::DeDe,
+            Language::ZhHans,
+            Language::Ar,
+        ] {
+            let single = &cases[0].1;
+            assert_eq!(
+                notice_title(single, language),
+                i18n::text(language, Key::ErrorOpenTitle)
+            );
+            assert_eq!(
+                notice_message(single, language),
+                i18n::read_error_message(language, &not_found)
+            );
+
+            let all_too_large = &cases[1].1;
+            assert_eq!(
+                notice_title(all_too_large, language),
+                i18n::text(language, Key::ErrorTooLargeTitle)
+            );
+            assert!(notice_message(all_too_large, language).contains("big.bin"));
+
+            let mixed = &cases[2].1;
+            assert_eq!(
+                notice_title(mixed, language),
+                i18n::text(language, Key::ErrorOpenTitle)
+            );
+            let mixed_message = notice_message(mixed, language);
+            assert!(mixed_message.contains("a.txt: ") && mixed_message.contains("big.bin: "));
+            assert!(mixed_message.contains("\n\n"));
+
+            assert_eq!(
+                notice_title(&cases[3].1, language),
+                i18n::text(language, Key::ErrorOpenTitle)
+            );
+            assert_eq!(
+                notice_title(&NoticeContent::ReadError(too_large_error.clone()), language),
+                i18n::text(language, Key::ErrorTooLargeTitle)
+            );
+            assert_eq!(
+                notice_title(&cases[4].1, language),
+                i18n::text(language, Key::ErrorReloadTitle)
+            );
+            assert_eq!(
+                notice_title(
+                    &NoticeContent::ReloadError(too_large_error.clone()),
+                    language
+                ),
+                i18n::text(language, Key::ErrorTooLargeTitle)
+            );
+            assert_eq!(
+                notice_message(&cases[4].1, language),
+                i18n::read_error_message(language, &not_found)
+            );
+
+            assert_eq!(
+                notice_title(&cases[5].1, language),
+                i18n::text(language, Key::ErrorSaveTitle)
+            );
+            assert_eq!(
+                notice_message(&cases[5].1, language),
+                i18n::save_error_message(language, &SaveError::ReadOnly(path.clone()))
+            );
+            assert!(notice_message(&cases[5].1, language).contains("a.txt"));
+
+            assert_eq!(
+                notice_title(&cases[6].1, language),
+                i18n::text(language, Key::ErrorSaveTitle)
+            );
+            assert_eq!(
+                notice_message(&cases[6].1, language),
+                i18n::save_as_retargeted_message(language, "chosen.txt")
+            );
+
+            assert_eq!(
+                notice_title(&cases[7].1, language),
+                i18n::text(language, Key::FileDialogErrorTitle)
+            );
+            assert_eq!(
+                notice_message(&cases[7].1, language),
+                i18n::text(language, Key::FileDialogErrorMessage)
+            );
+
+            assert_eq!(
+                notice_title(&cases[8].1, language),
+                i18n::text(language, Key::DropFoldersTitle)
+            );
+            let folders = notice_message(&cases[8].1, language);
+            assert_eq!(folders, i18n::drop_folders_message(language, 3));
+            assert!(folders.contains('3'));
+
+            assert_eq!(
+                notice_title(&cases[9].1, language),
+                i18n::text(language, Key::DropTooManyTitle)
+            );
+            let too_many = notice_message(&cases[9].1, language);
+            assert_eq!(too_many, i18n::drop_too_many_message(language, 24, 20));
+            assert!(too_many.contains("24") && too_many.contains("20"));
+
+            for (label, content) in &cases[10..] {
+                assert_eq!(
+                    notice_title(content, language),
+                    i18n::text(language, Key::TextDefaults),
+                    "{label}"
+                );
+                if let NoticeContent::DefaultsOutcome(key) = content {
+                    assert_eq!(
+                        notice_message(content, language),
+                        i18n::text(language, *key)
+                    );
+                }
+            }
+        }
+        for index in [0, 4, 5, 6, 7, 8, 9] {
+            let (label, content) = (&cases[index].0, &cases[index].1);
+            let en_title = notice_title(content, Language::En);
+            let en_message = notice_message(content, Language::En);
+            for language in translated {
+                assert_ne!(
+                    notice_title(content, language),
+                    en_title,
+                    "{label} {language:?}: title must be translated"
+                );
+                assert_ne!(
+                    notice_message(content, language),
+                    en_message,
+                    "{label} {language:?}: message must be translated"
+                );
+            }
+        }
+        for (label, content) in &cases[10..] {
+            let en_message = notice_message(content, Language::En);
+            for language in translated {
+                assert_ne!(
+                    notice_message(content, language),
+                    en_message,
+                    "{label} {language:?}: message must be translated"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn structured_notice_content_renders_per_language_without_mutating_state() {
+        // The dialog/notice keeps only structured data; switching the
+        // interface language changes the rendered text but never the state.
+        let notice = NoticeContent::DropFolders { count: 3 };
+        let snapshot = notice.clone();
+        let ru_first = (
+            notice_title(&notice, Language::Ru).to_string(),
+            notice_message(&notice, Language::Ru),
+        );
+        let de = (
+            notice_title(&notice, Language::DeDe).to_string(),
+            notice_message(&notice, Language::DeDe),
+        );
+        let zh = (
+            notice_title(&notice, Language::ZhHans).to_string(),
+            notice_message(&notice, Language::ZhHans),
+        );
+        let ar = (
+            notice_title(&notice, Language::Ar).to_string(),
+            notice_message(&notice, Language::Ar),
+        );
+        let ru_second = (
+            notice_title(&notice, Language::Ru).to_string(),
+            notice_message(&notice, Language::Ru),
+        );
+        assert_eq!(ru_first, ru_second);
+        assert_ne!(ru_first, de);
+        assert_ne!(ru_first, zh);
+        assert_ne!(ru_first, ar);
+        assert_ne!(de, zh);
+        assert_eq!(notice, snapshot);
     }
 
     #[test]

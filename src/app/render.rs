@@ -26,7 +26,7 @@ use super::{
     FontControl, MENU_CONTEXT, MenuKind, MenuRow, RECOVERY_MANAGER_VISIBLE_ROWS, ROOT_CONTEXT,
     RecoveryControl, RecoveryDialogError, STATUSBAR_HEIGHT, TOPBAR_HEIGHT, Tab, TabId, TabLoad,
     error_file_label, find_control_enabled, find_control_index, font_control_enabled,
-    recovery_snapshot_name, recovery_window_start,
+    notice_message, notice_title, recovery_snapshot_name, recovery_window_start,
 };
 
 const TABBAR_HEIGHT: f32 = 34.0;
@@ -1869,15 +1869,15 @@ impl Editor {
             | Dialog::EditorFont => {
                 return div().into_any_element();
             }
-            Dialog::StartupOpenError { title, message } | Dialog::Message { title, message } => {
+            Dialog::StartupOpenError { content } | Dialog::Message { content } => {
                 let ok = btn("dialog-error-ok", Key::ButtonOk, ButtonKind::Primary).on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_dialog(window, cx);
                     }),
                 );
                 (
-                    title,
-                    message,
+                    notice_title(&content, l).to_string(),
+                    notice_message(&content, l),
                     None,
                     dialog_buttons(vec![ok.into_any_element()]),
                 )

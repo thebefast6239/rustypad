@@ -18,17 +18,25 @@
 //! and translated text is never passed to `format!`. Plurals use the
 //! `...One`, `...Few` and `...Other` keys selected by [`plural_form`].
 //!
-//! # Adding or updating a locale
+//! # Locale files
 //!
-//! 1. Add `src/locales/<code>.json` with exactly the names in [`Key::ALL`],
-//!    raw UTF-8, one `"Key": "text"` entry per line (2-space JSON indent).
-//!    Every template key must use the same placeholder set as English; `Few`
-//!    keys use English's `Other` placeholder set. `DecimalSeparator` is one
-//!    non-alphanumeric character; `Month01`..`Month12` are non-empty. Text
-//!    must not contain control characters other than `\n` (no `\r`).
+//! Every [`Language`] variant has one entry in `LOCALE_FILES`, in
+//! [`Language::ALL`] order, with its canonical code and `include_str!` source
+//! (`src/locales/<code>.json`). The 49 RustyFiles languages are all registered;
+//! a future language without an entry still compiles and uses English for
+//! every key.
+//!
+//! To add or update a locale:
+//!
+//! 1. Add or edit `src/locales/<code>.json` with exactly the names in
+//!    [`Key::ALL`], raw UTF-8, one `"Key": "text"` entry per line (2-space
+//!    JSON indent). Every template key must use the same placeholder set as
+//!    English; `Few` keys use English's `Other` placeholder set.
+//!    `DecimalSeparator` is one non-alphanumeric character;
+//!    `Month01`..`Month12` are non-empty. Text must not contain control
+//!    characters other than `\n` (no `\r`).
 //! 2. Register the file in `LOCALE_FILES` with its [`Language`], canonical code
-//!    and `include_str!` source. Languages without an entry still compile and
-//!    use English for every key.
+//!    and `include_str!` source, keeping [`Language::ALL`] order.
 //! 3. Run the tests: the catalog validation test checks every registered file
 //!    for completeness, placeholder parity, months and decimal separator.
 //!
@@ -990,18 +998,94 @@ define_keys! {
 
 /// Locale JSON sources compiled into the binary.
 ///
-/// Translation batches add `src/locales/<code>.json` and one entry here with
-/// the [`Language`], its canonical code and `include_str!` source. Languages
-/// without an entry compile normally and fall back to English for every key.
+/// All 49 RustyFiles languages are registered in [`Language::ALL`] order with
+/// their canonical code and `include_str!` source. A future language without
+/// an entry still compiles and falls back to English for every key.
 const LOCALE_FILES: &[(Language, &str, &str)] = &[
     (Language::En, "en", include_str!("locales/en.json")),
+    (Language::Tr, "tr", include_str!("locales/tr.json")),
+    (Language::Af, "af", include_str!("locales/af.json")),
+    (Language::Ar, "ar", include_str!("locales/ar.json")),
+    (Language::BeBy, "be-BY", include_str!("locales/be-BY.json")),
+    (Language::Bg, "bg", include_str!("locales/bg.json")),
+    (Language::Ca, "ca", include_str!("locales/ca.json")),
+    (Language::CsCz, "cs-CZ", include_str!("locales/cs-CZ.json")),
+    (Language::Da, "da", include_str!("locales/da.json")),
+    (Language::DeDe, "de-DE", include_str!("locales/de-DE.json")),
+    (Language::El, "el", include_str!("locales/el.json")),
+    (Language::EnGb, "en-GB", include_str!("locales/en-GB.json")),
+    (
+        Language::Es419,
+        "es-419",
+        include_str!("locales/es-419.json"),
+    ),
+    (Language::EsEs, "es-ES", include_str!("locales/es-ES.json")),
+    (Language::FaIr, "fa-IR", include_str!("locales/fa-IR.json")),
+    (Language::FiFi, "fi-FI", include_str!("locales/fi-FI.json")),
+    (
+        Language::FilPh,
+        "fil-PH",
+        include_str!("locales/fil-PH.json"),
+    ),
+    (Language::FrFr, "fr-FR", include_str!("locales/fr-FR.json")),
+    (Language::HeIl, "he-IL", include_str!("locales/he-IL.json")),
+    (Language::HiIn, "hi-IN", include_str!("locales/hi-IN.json")),
+    (Language::HrHr, "hr-HR", include_str!("locales/hr-HR.json")),
+    (Language::HuHu, "hu-HU", include_str!("locales/hu-HU.json")),
+    (Language::HyAm, "hy-AM", include_str!("locales/hy-AM.json")),
+    (Language::IdId, "id-ID", include_str!("locales/id-ID.json")),
+    (Language::ItIt, "it-IT", include_str!("locales/it-IT.json")),
+    (Language::JaJp, "ja-JP", include_str!("locales/ja-JP.json")),
+    (Language::Ka, "ka", include_str!("locales/ka.json")),
+    (Language::KmKh, "km-KH", include_str!("locales/km-KH.json")),
+    (Language::KoKr, "ko-KR", include_str!("locales/ko-KR.json")),
+    (Language::LtLt, "lt-LT", include_str!("locales/lt-LT.json")),
+    (Language::LvLv, "lv-LV", include_str!("locales/lv-LV.json")),
+    (Language::MsMy, "ms-MY", include_str!("locales/ms-MY.json")),
+    (Language::NbNo, "nb-NO", include_str!("locales/nb-NO.json")),
+    (Language::NlNl, "nl-NL", include_str!("locales/nl-NL.json")),
+    (Language::PlPl, "pl-PL", include_str!("locales/pl-PL.json")),
+    (Language::PtBr, "pt-BR", include_str!("locales/pt-BR.json")),
+    (Language::PtPt, "pt-PT", include_str!("locales/pt-PT.json")),
+    (Language::RoRo, "ro-RO", include_str!("locales/ro-RO.json")),
     (Language::Ru, "ru-RU", include_str!("locales/ru-RU.json")),
+    (Language::SkSk, "sk-SK", include_str!("locales/sk-SK.json")),
+    (Language::SqAl, "sq-AL", include_str!("locales/sq-AL.json")),
+    (
+        Language::SrCyrl,
+        "sr-Cyrl",
+        include_str!("locales/sr-Cyrl.json"),
+    ),
+    (Language::SvSe, "sv-SE", include_str!("locales/sv-SE.json")),
+    (Language::Ta, "ta", include_str!("locales/ta.json")),
+    (Language::ThTh, "th-TH", include_str!("locales/th-TH.json")),
+    (Language::UkUa, "uk-UA", include_str!("locales/uk-UA.json")),
+    (Language::Vi, "vi", include_str!("locales/vi.json")),
+    (
+        Language::ZhHans,
+        "zh-Hans",
+        include_str!("locales/zh-Hans.json"),
+    ),
+    (
+        Language::ZhHant,
+        "zh-Hant",
+        include_str!("locales/zh-Hant.json"),
+    ),
 ];
 
 /// Returns the canonical code and embedded JSON source for a registered
 /// locale file, or `None` when that language is not translated yet.
 fn locale_file(language: Language) -> Option<(&'static str, &'static str)> {
-    LOCALE_FILES
+    locale_file_in(LOCALE_FILES, language)
+}
+
+/// Looks up `language` in a locale registration table. Kept separate from
+/// [`LOCALE_FILES`] so tests can exercise the unregistered-language fallback.
+fn locale_file_in(
+    files: &[(Language, &'static str, &'static str)],
+    language: Language,
+) -> Option<(&'static str, &'static str)> {
+    files
         .iter()
         .find(|(entry_language, _, _)| *entry_language == language)
         .map(|(_, code, source)| (*code, *source))
@@ -1048,6 +1132,22 @@ fn english_text(key: Key) -> &'static str {
         .unwrap_or_else(|| key.name())
 }
 
+/// Builds the `Key::ALL`-ordered table for `language` from one registration
+/// entry. Without a file, or with unreadable JSON, every key falls back to
+/// English.
+fn build_table_entries(
+    language: Language,
+    file: Option<(&'static str, &'static str)>,
+) -> Vec<&'static str> {
+    match file {
+        Some((code, source)) => {
+            debug_assert_eq!(code, language.code());
+            parse_locale_entries(source, true)
+        }
+        None => Key::ALL.iter().map(|&key| english_text(key)).collect(),
+    }
+}
+
 /// Lazily built locale table for `language`; missing registrations reuse the
 /// English catalog.
 fn table_for(language: Language) -> &'static LocaleTable {
@@ -1057,16 +1157,8 @@ fn table_for(language: Language) -> &'static LocaleTable {
                 entries: Key::ALL.iter().map(|&key| english_text(key)).collect(),
             };
         }
-        match locale_file(language) {
-            Some((code, source)) => {
-                debug_assert_eq!(code, language.code());
-                LocaleTable {
-                    entries: parse_locale_entries(source, true),
-                }
-            }
-            None => LocaleTable {
-                entries: Key::ALL.iter().map(|&key| english_text(key)).collect(),
-            },
+        LocaleTable {
+            entries: build_table_entries(language, locale_file(language)),
         }
     })
 }
@@ -2824,11 +2916,61 @@ mod tests {
     }
 
     #[test]
+    fn locale_files_cover_every_language_in_catalog_order() {
+        assert_eq!(LOCALE_FILES.len(), 49);
+        assert_eq!(LOCALE_FILES.len(), Language::ALL.len());
+        let mut codes = std::collections::BTreeSet::new();
+        for (index, &(language, code, source)) in LOCALE_FILES.iter().enumerate() {
+            assert_eq!(language, Language::ALL[index], "entry {index} order");
+            assert_eq!(language.index(), index);
+            assert_eq!(code, language.code(), "{language:?}");
+            assert!(codes.insert(code), "duplicate locale code {code}");
+            assert!(!source.trim().is_empty(), "{code}: empty locale source");
+            let lookup = locale_file(language).unwrap_or_else(|| panic!("{code}: not registered"));
+            assert_eq!(lookup, (code, source));
+            assert!(
+                !text(language, Key::MenuFile).trim().is_empty(),
+                "{code}: runtime table is empty"
+            );
+        }
+        assert_eq!(codes.len(), Language::ALL.len());
+        for language in Language::ALL {
+            assert!(
+                locale_file(language).is_some(),
+                "{language:?} has no registered locale file"
+            );
+        }
+    }
+
+    #[test]
+    fn every_non_english_locale_differs_from_english_on_some_key() {
+        for language in Language::ALL {
+            let mut differs = false;
+            for &key in Key::ALL {
+                let value = text(language, key);
+                assert!(!value.trim().is_empty(), "{language:?} is missing {key:?}");
+                if value != text(Language::En, key) {
+                    differs = true;
+                }
+            }
+            if language == Language::En {
+                assert!(!differs);
+            } else {
+                assert!(
+                    differs,
+                    "{language:?} resolves to the English text for every key"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn registered_locale_files_are_complete_and_match_placeholders() {
         let english_source = locale_file(Language::En).expect("en locale").1;
         let english: BTreeMap<String, String> =
             serde_json::from_str(english_source).expect("en.json parses");
         assert_eq!(english.len(), Key::ALL.len());
+        assert_eq!(LOCALE_FILES.len(), Language::ALL.len());
         let mut seen_codes = std::collections::BTreeSet::new();
         for &(language, code, source) in LOCALE_FILES {
             assert_eq!(code, language.code(), "{language:?}");
@@ -2911,49 +3053,90 @@ mod tests {
                 );
             }
         }
+        assert_eq!(
+            seen_codes.len(),
+            Language::ALL.len(),
+            "all 49 languages must be registered"
+        );
         assert!(seen_codes.contains("en"));
         assert!(seen_codes.contains("ru-RU"));
     }
 
     #[test]
     fn unregistered_languages_and_broken_tables_fall_back_to_english() {
+        // A synthetic registration table with only English stands in for a
+        // future language that has no locale file yet: lookups return `None`
+        // and the fallback table is English for every key.
+        let english_source = locale_file(Language::En).expect("en locale").1;
+        let synthetic: &[(Language, &'static str, &'static str)] =
+            &[(Language::En, "en", english_source)];
         for language in Language::ALL {
-            if locale_file(language).is_some() {
+            if language == Language::En {
+                assert!(locale_file_in(synthetic, language).is_some());
                 continue;
             }
+            assert!(
+                locale_file_in(synthetic, language).is_none(),
+                "{language:?} must not be registered in the synthetic table"
+            );
+            let fallback = build_table_entries(language, None);
+            assert_eq!(fallback.len(), Key::ALL.len());
             for &key in Key::ALL {
                 assert_eq!(
-                    text(language, key),
+                    fallback[key.index()],
+                    english_text(key),
+                    "{language:?} {key:?}"
+                );
+                assert_eq!(
+                    fallback[key.index()],
                     text(Language::En, key),
                     "{language:?} {key:?}"
                 );
             }
         }
-        // Invalid JSON and missing/empty keys fall back to English per entry.
+        // Every language in the real table is registered.
+        for language in Language::ALL {
+            assert!(locale_file(language).is_some(), "{language:?}");
+        }
+        // Invalid JSON and missing/empty keys fall back to English per entry
+        // without panicking, both in the raw parser and in the runtime table.
         let broken = parse_locale_entries("{ this is not json", true);
         assert_eq!(broken.len(), Key::ALL.len());
         for &key in Key::ALL {
             assert_eq!(broken[key.index()], english_text(key), "{key:?}");
         }
+        let broken_table =
+            build_table_entries(Language::DeDe, Some(("de-DE", "{ this is not json")));
+        for &key in Key::ALL {
+            assert_eq!(
+                broken_table[key.index()],
+                text(Language::En, key),
+                "{key:?}"
+            );
+        }
         let partial = parse_locale_entries(r#"{"MenuFile": "Datei", "MenuEdit": ""}"#, true);
         assert_eq!(partial[Key::MenuFile.index()], "Datei");
         assert_eq!(partial[Key::MenuEdit.index()], english_text(Key::MenuEdit));
         assert_eq!(partial[Key::MenuView.index()], english_text(Key::MenuView));
+        let partial_table = build_table_entries(
+            Language::DeDe,
+            Some(("de-DE", r#"{"MenuFile": "Datei", "MenuEdit": ""}"#)),
+        );
+        assert_eq!(partial_table[Key::MenuFile.index()], "Datei");
+        assert_eq!(
+            partial_table[Key::MenuEdit.index()],
+            english_text(Key::MenuEdit)
+        );
         // An unreadable English source still yields non-empty safe names.
         let empty_english = parse_locale_entries("[]", false);
         for (index, &key) in Key::ALL.iter().enumerate() {
             assert!(!empty_english[index].is_empty(), "{key:?}");
         }
+        // A fallback template still renders through `format_template`.
+        let fallback_cursor = build_table_entries(Language::DeDe, None)[Key::CursorLabel.index()];
+        assert_eq!(fallback_cursor, text(Language::En, Key::CursorLabel));
         assert_eq!(
-            text(Language::Tr, Key::CursorLabel),
-            text(Language::En, Key::CursorLabel)
-        );
-        assert_eq!(
-            fill(
-                Language::Tr,
-                Key::CursorLabel,
-                &[("line", "1"), ("column", "2")]
-            ),
+            format_template(fallback_cursor, &[("line", "1"), ("column", "2")]),
             "Ln 1, Col 2"
         );
     }
@@ -3099,21 +3282,64 @@ mod tests {
             assert_eq!(plural_form(language, 2), Other, "{language:?}");
             assert_eq!(plural_form(language, 21), Other, "{language:?}");
         }
-        // English fallback templates follow each language's form selection.
+        // Form selection picks the matching catalog key for each language's
+        // real translated templates (no English fallback is involved now that
+        // every language has its own locale file).
+        let key = |language: Language, count: usize| {
+            plural_key(
+                language,
+                count,
+                Key::ReplaceAllOne,
+                Key::ReplaceAllFew,
+                Key::ReplaceAllOther,
+            )
+        };
+        assert_eq!(key(Language::Tr, 1), Key::ReplaceAllOne);
+        assert_eq!(key(Language::Tr, 2), Key::ReplaceAllOther);
+        assert_eq!(key(Language::Ar, 1), Key::ReplaceAllOne);
+        assert_eq!(key(Language::Ar, 3), Key::ReplaceAllOther);
+        assert_eq!(key(Language::FrFr, 0), Key::ReplaceAllOne);
+        assert_eq!(key(Language::FrFr, 2), Key::ReplaceAllOther);
+        assert_eq!(key(Language::PlPl, 2), Key::ReplaceAllOther);
+        assert_eq!(key(Language::Ru, 1), Key::ReplaceAllOne);
+        assert_eq!(key(Language::Ru, 2), Key::ReplaceAllFew);
+        assert_eq!(key(Language::Ru, 5), Key::ReplaceAllOther);
+        fn args(count: &str) -> [(&str, &str); 2] {
+            [("count", count), ("name", "a.txt")]
+        }
         assert_eq!(
             replace_all_message(Language::Tr, 1, "a.txt"),
-            replace_all_message(Language::En, 1, "a.txt")
+            fill(Language::Tr, Key::ReplaceAllOne, &args("1"))
         );
         assert_eq!(
-            replace_all_message(Language::Tr, 2, "a.txt"),
-            replace_all_message(Language::En, 2, "a.txt")
+            replace_all_message(Language::Ar, 3, "a.txt"),
+            fill(Language::Ar, Key::ReplaceAllOther, &args("3"))
         );
-        assert!(replace_all_message(Language::Ar, 1, "a.txt").contains("1 match in"));
-        assert!(replace_all_message(Language::Ar, 3, "a.txt").contains("3 matches in"));
-        assert!(replace_all_message(Language::FrFr, 0, "a.txt").contains("0 match in"));
-        assert!(replace_all_message(Language::FrFr, 2, "a.txt").contains("2 matches in"));
-        assert!(replace_all_message(Language::PlPl, 2, "a.txt").contains("2 matches in"));
+        assert_eq!(
+            replace_all_message(Language::FrFr, 0, "a.txt"),
+            fill(Language::FrFr, Key::ReplaceAllOne, &args("0"))
+        );
+        assert_eq!(
+            replace_all_message(Language::PlPl, 2, "a.txt"),
+            fill(Language::PlPl, Key::ReplaceAllOther, &args("2"))
+        );
         assert!(replace_all_message(Language::Ru, 2, "a.txt").contains("2 совпадения"));
+        // The translated templates are actually used instead of English.
+        for language in [Language::Tr, Language::Ar, Language::FrFr, Language::PlPl] {
+            assert_ne!(
+                replace_all_message(language, 1, "a.txt"),
+                replace_all_message(Language::En, 1, "a.txt"),
+                "{language:?}"
+            );
+            assert!(
+                replace_all_message(language, 1, "a.txt").contains("a.txt"),
+                "{language:?}"
+            );
+            assert!(
+                replace_all_message(language, 2, "a.txt").contains('2'),
+                "{language:?}"
+            );
+        }
     }
 
     #[test]

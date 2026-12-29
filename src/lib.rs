@@ -15,7 +15,7 @@
 //! - [`look`] parses, resolves and watches RustyFiles' `look.json`.
 //! - [`theme`] resolves appearance priority and maps palettes into GPUI.
 //! - [`materials`] applies real Windows materials and HyperGlass (`rf-glass`).
-//! - [`i18n`] holds every user-visible string (English and Russian).
+//! - [`i18n`] holds every user-visible string for the 49 RustyFiles interface languages.
 //! - [`recent`] keeps the recent-files list outside the add-on folder and builds menu rows.
 //! - [`recovery`] keeps local snapshots of unsaved text against forced exits.
 //! - [`session`] stores per-process open-file tab metadata (paths, cursor, scroll) for session restore.

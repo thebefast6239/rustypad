@@ -359,6 +359,8 @@ pub struct LookFile {
     /// Theme the user chose (`system`, `light`, `dark`, `black`).
     pub theme_setting: Option<LookThemeChoice>,
     /// Interface language code, never `system` in a file written by RustyFiles.
+    /// Stored ASCII-lowercased (any of the 49 `i18n::Language` codes);
+    /// unsupported codes resolve to English.
     pub language: Option<String>,
     /// Resolved accent colour.
     pub accent: Option<LookColor>,

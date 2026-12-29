@@ -8,10 +8,12 @@
 //! 4. Windows' light/dark setting and accent colour.
 //! 5. Built-in safe defaults (RustyFiles' own light, dark and black palettes).
 //!
-//! Interface typography and language always follow `look.json` when present,
-//! even in local-theme mode; the local theme replaces only the palette and
-//! window material so it never mixes RustyFiles' dark colours with a light
-//! surface or vice versa.
+//! Interface typography and language (any of the 49 RustyFiles interface
+//! languages) always follow `look.json` when present, even in local-theme
+//! mode: a `language` code in `look.json` wins over `--lang`, and `--lang` is
+//! used when the look file has no language (otherwise the Windows UI language
+//! applies). The local theme replaces only the palette and window material so
+//! it never mixes RustyFiles' dark colours with a light surface or vice versa.
 
 use std::sync::Arc;
 
